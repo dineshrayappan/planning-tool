@@ -6,6 +6,7 @@ import express from 'express';
 import cors from 'cors';
 import { connectDB } from './config/db';
 import { User } from './models/User';
+import { runSeed } from './seed/seedData';
 import authRoutes from './routes/auth';
 import masterRoutes from './routes/masters';
 import orderRoutes from './routes/orders';
@@ -45,7 +46,14 @@ export async function ensureDB(): Promise<void> {
   if (!connectPromise) {
     const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/smart_planning_tool';
     connectPromise = connectDB(uri)
-      .then(() => ensureDefaultUsers())
+      .then(async () => {
+        await ensureDefaultUsers();
+        // Auto-seed full 20-entry demo dataset once on a brand-new empty live database
+        const res = await runSeed({ wipeExisting: false });
+        if (!res.skipped) {
+          console.log('Auto-seeded empty database with 20-entry demo dataset:', res);
+        }
+      })
       .catch((err) => {
         connectPromise = null;
         throw err;
