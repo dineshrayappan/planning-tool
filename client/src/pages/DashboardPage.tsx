@@ -1,5 +1,5 @@
-import React from 'react';
-import { Row, Col, Card, Statistic, Table, Typography, Button, Empty, Spin, Space, Progress } from 'antd';
+import React, { useState } from 'react';
+import { Row, Col, Card, Statistic, Table, Typography, Button, Empty, Spin, Space, Progress, message, Popconfirm } from 'antd';
 import {
   ShoppingOutlined,
   CheckCircleOutlined,
@@ -7,8 +7,9 @@ import {
   CloseCircleOutlined,
   TeamOutlined,
   PlusOutlined,
+  DatabaseOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   BarChart,
@@ -25,14 +26,29 @@ import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 
 export const DashboardPage: React.FC = () => {
-  const { selectedFactoryId } = useAuth();
+  const { selectedFactoryId, user } = useAuth();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [seeding, setSeeding] = useState(false);
 
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard', selectedFactoryId],
     queryFn: async () =>
       (await api.get('/reports/dashboard', { params: { factoryId: selectedFactoryId || undefined } })).data,
   });
+
+  const handleLoadDemoData = async () => {
+    setSeeding(true);
+    try {
+      const res = await api.post('/auth/seed-demo');
+      message.success(res.data?.message || 'Demo data loaded!');
+      await queryClient.invalidateQueries();
+    } catch (err: any) {
+      message.error(err.response?.data?.error || 'Could not load demo data');
+    } finally {
+      setSeeding(false);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -51,9 +67,23 @@ export const DashboardPage: React.FC = () => {
             Live overview of orders, delivery risk, sewing line utilisation, cutting and manpower.
           </Typography.Text>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/orders')}>
-          New Order / Upload PO
-        </Button>
+        <Space>
+          {user?.role === 'Admin' && (data?.orders?.total ?? 0) === 0 && (
+            <Popconfirm
+              title="Load 20-entry demo dataset into this database?"
+              description="Creates 4 factories, 20 lines, 20 styles, 20 orders, 16 plans & T&A stages."
+              okText="Load Demo Data"
+              onConfirm={handleLoadDemoData}
+            >
+              <Button icon={<DatabaseOutlined />} loading={seeding}>
+                Load Demo Data
+              </Button>
+            </Popconfirm>
+          )}
+          <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/orders')}>
+            New Order / Upload PO
+          </Button>
+        </Space>
       </div>
 
       <Row gutter={[16, 16]}>

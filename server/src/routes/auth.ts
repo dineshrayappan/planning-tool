@@ -5,6 +5,7 @@ import { User } from '../models/User';
 import { AuditLog } from '../models/AuditLog';
 import { requireAuth, requireRole, signToken } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
+import { runSeed } from '../seed/seedData';
 
 const router = Router();
 
@@ -129,6 +130,23 @@ router.get('/audit-logs', requireAuth, requireRole('Admin', 'PPC Manager'), asyn
   const limit = Math.min(200, Number(req.query.limit) || 100);
   const logs = await AuditLog.find().sort({ createdAt: -1 }).limit(limit);
   res.json(logs);
+});
+
+// Admin-only one-click demo seed endpoint (useful on fresh cloud/Vercel deployments)
+router.post('/seed-demo', requireAuth, requireRole('Admin'), async (req, res) => {
+  try {
+    const result = await runSeed({ wipeExisting: true });
+    await logAudit({
+      req,
+      action: 'SEED_DEMO_DATA',
+      entityType: 'System',
+      summary: `Loaded 20-entry demo dataset: ${JSON.stringify(result)}`,
+    });
+    res.json({ ok: true, message: '20-entry demo dataset loaded successfully!', result });
+  } catch (err: any) {
+    console.error('Seed demo error:', err);
+    res.status(500).json({ error: err.message || 'Failed to seed demo data' });
+  }
 });
 
 export default router;
