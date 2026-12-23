@@ -1,0 +1,194 @@
+import React from 'react';
+import { Row, Col, Card, Statistic, Table, Typography, Button, Empty, Spin, Space, Progress } from 'antd';
+import {
+  ShoppingOutlined,
+  CheckCircleOutlined,
+  WarningOutlined,
+  CloseCircleOutlined,
+  TeamOutlined,
+  PlusOutlined,
+} from '@ant-design/icons';
+import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+} from 'recharts';
+import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { StatusBadge } from '../components/StatusBadge';
+
+export const DashboardPage: React.FC = () => {
+  const { selectedFactoryId } = useAuth();
+  const navigate = useNavigate();
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['dashboard', selectedFactoryId],
+    queryFn: async () =>
+      (await api.get('/reports/dashboard', { params: { factoryId: selectedFactoryId || undefined } })).data,
+  });
+
+  if (isLoading) {
+    return (
+      <div style={{ textAlign: 'center', padding: 80 }}>
+        <Spin size="large" tip="Loading planning dashboard..." />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h2>Dashboard</h2>
+          <Typography.Text type="secondary">
+            Live overview of orders, delivery risk, sewing line utilisation, cutting and manpower.
+          </Typography.Text>
+        </div>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/orders')}>
+          New Order / Upload PO
+        </Button>
+      </div>
+
+      <Row gutter={[16, 16]}>
+        <Col xs={24} sm={12} lg={6}>
+          <Card className="stat-card">
+            <Statistic
+              title="Active Orders"
+              value={data?.orders?.active ?? 0}
+              suffix={`/ ${data?.orders?.total ?? 0}`}
+              prefix={<ShoppingOutlined style={{ color: '#1677ff' }} />}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              Total qty: {(data?.orders?.totalQuantity ?? 0).toLocaleString()} pcs ({data?.orders?.draftReview ?? 0} pending review)
+            </Typography.Text>
+          </Card>
+        </Col>
+
+        <Col xs={24} sm={12} lg={6}>
+          <Card className="stat-card">
+            <Statistic
+              title="On Time Plans"
+              value={data?.delivery?.onTime ?? 0}
+              prefix={<CheckCircleOutlined style={{ color: '#52c41a' }} />}
+              valueStyle={{ color: '#389e0d' }}
+            />
+            <Space size={12} style={{ marginTop: 4 }}>
+              <Typography.Text style={{ fontSize: 12, color: '#d48806' }}>
+                <WarningOutlined /> {data?.delivery?.atRisk ?? 0} At risk
+              </Typography.Text>
+              <Typography.Text style={{ fontSize: 12, color: '#cf1322' }}>
+                <CloseCircleOutlined /> {data?.delivery?.notFeasible ?? 0} Not feasible
+              </Typography.Text>
+            </Space>
+          </Card>
+        </Col>
+
+        <Col xs={24} sm={12} lg={6}>
+          <Card className="stat-card">
+            <Statistic
+              title="Sewing Output (Actual / Planned)"
+              value={data?.production?.sewingActual ?? 0}
+              suffix={`/ ${data?.production?.sewingPlanned ?? 0}`}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              Cutting: {data?.production?.cuttingActual ?? 0} / {data?.production?.cuttingPlanned ?? 0} pcs
+            </Typography.Text>
+          </Card>
+        </Col>
+
+        <Col xs={24} sm={12} lg={6}>
+          <Card className="stat-card">
+            <Statistic
+              title="Available Operators"
+              value={data?.manpower?.availableOperators ?? 0}
+              suffix={`/ ${data?.manpower?.totalOperators ?? 0}`}
+              prefix={<TeamOutlined style={{ color: '#1677ff' }} />}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              Helpers excluded from sewing capacity
+            </Typography.Text>
+          </Card>
+        </Col>
+      </Row>
+
+      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+        <Col xs={24} lg={14}>
+          <Card title="Planned vs Actual Sewing Output" className="stat-card">
+            {(data?.productionTrend || []).length === 0 ? (
+              <Empty description="No actual production entries yet. Go to Actual Production to log daily output." />
+            ) : (
+              <ResponsiveContainer width="100%" height={260}>
+                <BarChart data={data.productionTrend}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="date" />
+                  <YAxis />
+                  <Tooltip />
+                  <Legend />
+                  <Bar dataKey="planned" name="Planned Qty" fill="#91caff" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="actual" name="Actual Qty" fill="#1677ff" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={10}>
+          <Card title="Delayed / Overdue T&A Milestones" className="stat-card">
+            {(data?.delayedMilestones || []).length === 0 ? (
+              <Empty description="All milestones are on track." />
+            ) : (
+              <Table
+                size="small"
+                pagination={false}
+                rowKey={(r: any, i) => `${r.planId}-${i}`}
+                dataSource={data.delayedMilestones}
+                columns={[
+                  { title: 'Order Plan', dataIndex: 'planId', render: (v) => <Typography.Text strong>{v}</Typography.Text> },
+                  { title: 'Milestone', dataIndex: 'milestone' },
+                  { title: 'Due', dataIndex: 'plannedDate', width: 100 },
+                  { title: 'Status', dataIndex: 'status', render: (s) => <StatusBadge status={s} /> },
+                ]}
+              />
+            )}
+          </Card>
+        </Col>
+      </Row>
+
+      <Card title="Sewing Line Summary & Utilisation" className="stat-card" style={{ marginTop: 16 }}>
+        <Table
+          size="middle"
+          pagination={false}
+          rowKey="lineCode"
+          dataSource={data?.lines?.summary || []}
+          columns={[
+            { title: 'Line Code', dataIndex: 'lineCode', width: 110 },
+            { title: 'Line Name', dataIndex: 'name' },
+            { title: 'Status', dataIndex: 'status', render: (s) => <StatusBadge status={s} /> },
+            { title: 'Std. Efficiency', dataIndex: 'standardEfficiency', render: (v) => `${v}%` },
+            { title: 'Assigned Orders', dataIndex: 'assignedOrders', width: 130 },
+            {
+              title: 'Utilisation %',
+              dataIndex: 'utilisationPct',
+              width: 220,
+              render: (v: number) => (
+                <Progress
+                  percent={Math.min(100, v)}
+                  format={() => `${v}%`}
+                  status={v > 100 ? 'exception' : v > 85 ? 'active' : 'normal'}
+                  strokeColor={v > 100 ? '#ff4d4f' : v > 85 ? '#faad14' : '#52c41a'}
+                />
+              ),
+            },
+          ]}
+        />
+      </Card>
+    </div>
+  );
+};

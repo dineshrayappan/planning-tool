@@ -1,0 +1,116 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  color: #0F172A;
+  background-color: #F8FAFC;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.page-header h2 {
+  margin: 0 0 4px 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #0F172A;
+}
+
+.stat-card {
+  border-radius: 12px;
+  border: 1px solid #E2E8F0 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02) !important;
+  background: #FFFFFF;
+}
+
+.stat-card .ant-card-head {
+  border-bottom: 1px solid #EDF2F7;
+  font-weight: 600;
+  color: #0F172A;
+}
+
+/* Minimal Scandinavian table refinements */
+.ant-table-thead > tr > th {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748B !important;
+  background: #F8FAFC !important;
+  border-bottom: 1px solid #E2E8F0 !important;
+}
+
+.ant-table-tbody > tr > td {
+  border-bottom: 1px solid #EDF2F7 !important;
+  color: #1E293B;
+}
+
+/* Left sidebar nav polish */
+.scandi-side-menu.ant-menu-inline {
+  border-inline-end: 0 !important;
+  background: transparent !important;
+}
+
+.scandi-side-menu .ant-menu-item {
+  border-radius: 8px !important;
+  margin-block: 3px !important;
+  color: #475569;
+  font-weight: 500;
+}
+
+.scandi-side-menu .ant-menu-item:hover {
+  background: #F8FAFC !important;
+  color: #0F172A !important;
+}
+
+.scandi-side-menu .ant-menu-item-selected {
+  background: #EFF6FF !important;
+  color: #2563EB !important;
+  font-weight: 600;
+}
+
+/* Scandinavian Pastel Gantt Bars */
+.gantt-bar {
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: grab;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.gantt-bar:hover {
+  transform: translateY(-1px);
+  opacity: 0.92;
+}
+
+.gantt-bar:active {
+  cursor: grabbing;
+}
+
+/* Minimal Capacity Heatmap Cells */
+.heatmap-cell {
+  text-align: center;
+  padding: 7px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 68px;
+  border: 1px solid transparent;
+}
