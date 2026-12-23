@@ -38,6 +38,15 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'Smart Production Planning Tool API', version: '1.0.0' });
 });
 
+app.use(async (_req, _res, next) => {
+  try {
+    await ensureDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/masters', masterRoutes);
 app.use('/api/orders', orderRoutes);
