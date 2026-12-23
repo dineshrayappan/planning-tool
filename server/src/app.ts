@@ -1,9 +1,11 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+import bcrypt from 'bcryptjs';
 import express from 'express';
 import cors from 'cors';
 import { connectDB } from './config/db';
+import { User } from './models/User';
 import authRoutes from './routes/auth';
 import masterRoutes from './routes/masters';
 import orderRoutes from './routes/orders';
@@ -23,13 +25,29 @@ app.use(express.json({ limit: '5mb' }));
 
 let connectPromise: Promise<void> | null = null;
 
+async function ensureDefaultUsers(): Promise<void> {
+  const count = await User.countDocuments();
+  if (count > 0) return;
+
+  const passwordHash = await bcrypt.hash('password123', 10);
+  await User.insertMany([
+    { name: 'Ramesh Nair', email: 'admin@plantool.local', passwordHash, role: 'Admin', active: true },
+    { name: 'Priya Menon', email: 'manager@plantool.local', passwordHash, role: 'PPC Manager', active: true },
+    { name: 'Karthik Subramanian', email: 'planner@plantool.local', passwordHash, role: 'Planner', active: true },
+    { name: 'Deepa Krishnan', email: 'supervisor@plantool.local', passwordHash, role: 'Supervisor', active: true },
+  ]);
+  console.log('Seeded 4 default user accounts into empty users collection.');
+}
+
 export async function ensureDB(): Promise<void> {
   if (!connectPromise) {
     const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/smart_planning_tool';
-    connectPromise = connectDB(uri).catch((err) => {
-      connectPromise = null;
-      throw err;
-    });
+    connectPromise = connectDB(uri)
+      .then(() => ensureDefaultUsers())
+      .catch((err) => {
+        connectPromise = null;
+        throw err;
+      });
   }
   return connectPromise;
 }
