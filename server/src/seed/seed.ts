@@ -38,7 +38,7 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/smart_
 
 async function seed() {
   await mongoose.connect(MONGODB_URI);
-  console.log('Connected to MongoDB for seeding...');
+  console.log('Connected to MongoDB for seeding (20-entry dataset)...');
 
   await Promise.all([
     User.deleteMany({}),
@@ -58,18 +58,16 @@ async function seed() {
     AuditLog.deleteMany({}),
   ]);
 
-  // 1. Factories
-  const [unitA, unitB] = await Factory.create([
+  // 1. Factories (4 realistic units)
+  const factories = await Factory.create([
     {
       code: 'UNIT-A',
       name: 'Tiruppur Knits Unit A',
       location: 'Tiruppur, Tamil Nadu',
       floors: 3,
-      numberOfSewingLines: 4,
-      availableShifts: [
-        { name: 'General Shift', startTime: '08:00', endTime: '17:00', breakMinutes: 60 },
-      ],
-      overallCapacity: { cuttingPcsPerDay: 4500, sewingPcsPerDay: 3200, finishingPcsPerDay: 3500 },
+      numberOfSewingLines: 8,
+      availableShifts: [{ name: 'General Shift', startTime: '08:00', endTime: '17:00', breakMinutes: 60 }],
+      overallCapacity: { cuttingPcsPerDay: 8500, sewingPcsPerDay: 6200, finishingPcsPerDay: 6800 },
       active: true,
     },
     {
@@ -77,11 +75,29 @@ async function seed() {
       name: 'Bengaluru Woven Unit B',
       location: 'Peenya, Bengaluru',
       floors: 2,
+      numberOfSewingLines: 6,
+      availableShifts: [{ name: 'General Shift', startTime: '08:30', endTime: '17:30', breakMinutes: 60 }],
+      overallCapacity: { cuttingPcsPerDay: 4800, sewingPcsPerDay: 3600, finishingPcsPerDay: 4000 },
+      active: true,
+    },
+    {
+      code: 'UNIT-C',
+      name: 'Coimbatore Fleece Unit C',
+      location: 'Coimbatore, Tamil Nadu',
+      floors: 2,
+      numberOfSewingLines: 4,
+      availableShifts: [{ name: 'General Shift', startTime: '08:00', endTime: '17:00', breakMinutes: 60 }],
+      overallCapacity: { cuttingPcsPerDay: 3600, sewingPcsPerDay: 2600, finishingPcsPerDay: 3000 },
+      active: true,
+    },
+    {
+      code: 'UNIT-D',
+      name: 'Erode Basics Unit D',
+      location: 'Erode, Tamil Nadu',
+      floors: 1,
       numberOfSewingLines: 2,
-      availableShifts: [
-        { name: 'General Shift', startTime: '08:30', endTime: '17:30', breakMinutes: 60 },
-      ],
-      overallCapacity: { cuttingPcsPerDay: 2200, sewingPcsPerDay: 1400, finishingPcsPerDay: 1600 },
+      availableShifts: [{ name: 'General Shift', startTime: '08:00', endTime: '17:00', breakMinutes: 60 }],
+      overallCapacity: { cuttingPcsPerDay: 2200, sewingPcsPerDay: 1600, finishingPcsPerDay: 1800 },
       active: true,
     },
   ]);
@@ -93,10 +109,10 @@ async function seed() {
     shiftMinutes: 540,
     breakMinutes: 60,
   };
-  const [calA, calB] = await FactoryCalendar.create([
-    {
-      name: 'Unit A Standard Calendar 2026-27',
-      factoryId: unitA._id,
+  for (const fac of factories) {
+    const cal = await FactoryCalendar.create({
+      name: `${fac.code} Standard Calendar 2026-27`,
+      factoryId: fac._id,
       shiftName: 'General Shift',
       workingDaysOfWeek: calConfig.workingDaysOfWeek,
       weeklyOffDays: ['Sunday'],
@@ -113,207 +129,113 @@ async function seed() {
       netWorkingMinutes: 480,
       overtimeAllowed: true,
       maxOvertimeMinutes: 120,
-    },
-    {
-      name: 'Unit B Standard Calendar 2026-27',
-      factoryId: unitB._id,
-      shiftName: 'General Shift',
-      workingDaysOfWeek: calConfig.workingDaysOfWeek,
-      weeklyOffDays: ['Sunday'],
-      holidays: [
-        { date: '2026-12-25', name: 'Christmas' },
-        { date: '2027-01-01', name: 'New Year Day' },
-        { date: '2027-01-26', name: 'Republic Day' },
-      ],
-      shiftStart: '08:30',
-      shiftEnd: '17:30',
-      shiftMinutes: 540,
-      breakMinutes: 60,
-      netWorkingMinutes: 480,
-      overtimeAllowed: true,
-      maxOvertimeMinutes: 90,
-    },
-  ]);
-
-  unitA.calendarId = calA._id as any;
-  unitB.calendarId = calB._id as any;
-  await Promise.all([unitA.save(), unitB.save()]);
+    });
+    fac.calendarId = cal._id as any;
+    await fac.save();
+  }
 
   // 3. Users (all 4 roles)
   const pwd = await bcrypt.hash('password123', 10);
   await User.create([
-    { name: 'Ramesh Nair', email: 'admin@plantool.local', passwordHash: pwd, role: 'Admin', factoryId: unitA._id },
-    { name: 'Priya Menon', email: 'manager@plantool.local', passwordHash: pwd, role: 'PPC Manager', factoryId: unitA._id },
-    { name: 'Karthik Subramanian', email: 'planner@plantool.local', passwordHash: pwd, role: 'Planner', factoryId: unitA._id },
-    { name: 'Deepa Krishnan', email: 'supervisor@plantool.local', passwordHash: pwd, role: 'Supervisor', factoryId: unitA._id },
+    { name: 'Ramesh Nair', email: 'admin@plantool.local', passwordHash: pwd, role: 'Admin', factoryId: factories[0]._id, active: true },
+    { name: 'Priya Menon', email: 'manager@plantool.local', passwordHash: pwd, role: 'PPC Manager', factoryId: factories[0]._id, active: true },
+    { name: 'Karthik Subramanian', email: 'planner@plantool.local', passwordHash: pwd, role: 'Planner', factoryId: factories[0]._id, active: true },
+    { name: 'Deepa Krishnan', email: 'supervisor@plantool.local', passwordHash: pwd, role: 'Supervisor', factoryId: factories[0]._id, active: true },
   ]);
 
-  // 4. Sewing Lines
-  const learningCurve = [
-    { day: 1, efficiencyFactor: 0.6 },
-    { day: 2, efficiencyFactor: 0.75 },
-    { day: 3, efficiencyFactor: 0.9 },
-    { day: 4, efficiencyFactor: 1.0 },
-  ];
-  const lines = await SewingLine.create([
-    {
-      lineCode: 'A-L1',
-      name: 'Line 1 (Knits Polo)',
-      factoryId: unitA._id,
-      floor: 1,
-      productCategories: ['Knits', 'Tops', 'Polo'],
-      standardManpower: 30,
-      maxManpower: 34,
-      standardEfficiency: 60,
+  // 4. Sewing Lines (20 lines)
+  const learningCurve = DEFAULT_ASSUMPTIONS.learningCurve;
+  const lineSpecs = [
+    ['A-L1', 'Line 1 (Knits Polo)', 0, ['Knits', 'Polo'], 30, 34, 60, 720, 'Active'],
+    ['A-L2', 'Line 2 (Knits Tees)', 0, ['Knits', 'T-Shirt'], 26, 30, 65, 900, 'Active'],
+    ['A-L3', 'Line 3 (Fleece Hoodies)', 0, ['Fleece', 'Knits'], 32, 36, 58, 560, 'Active'],
+    ['A-L4', 'Line 4 (Maintenance Hold)', 0, ['Knits'], 24, 28, 60, 600, 'Maintenance'],
+    ['A-L5', 'Line 5 (Henley & Tops)', 0, ['Knits', 'Tops'], 28, 32, 62, 740, 'Active'],
+    ['A-L6', 'Line 6 (Kidswear Knits)', 0, ['Kidswear', 'Knits'], 25, 29, 64, 820, 'Active'],
+    ['A-L7', 'Line 7 (Tank & Raglan)', 0, ['Knits', 'Tops'], 24, 28, 66, 860, 'Active'],
+    ['A-L8', 'Line 8 (Activewear)', 0, ['Knits', 'Activewear'], 30, 34, 59, 680, 'Active'],
+    ['B-L1', 'Unit B Line 1 (Woven Shirts)', 1, ['Woven', 'Shirts'], 35, 40, 62, 650, 'Active'],
+    ['B-L2', 'Unit B Line 2 (Woven Bottoms)', 1, ['Woven', 'Bottoms'], 30, 34, 55, 480, 'Active'],
+    ['B-L3', 'Unit B Line 3 (Chinos)', 1, ['Woven', 'Bottoms'], 32, 36, 58, 520, 'Active'],
+    ['B-L4', 'Unit B Line 4 (Casual Shirts)', 1, ['Woven', 'Shirts'], 30, 35, 60, 610, 'Active'],
+    ['B-L5', 'Unit B Line 5 (Denim Light)', 1, ['Woven', 'Bottoms'], 34, 38, 54, 460, 'Active'],
+    ['B-L6', 'Unit B Line 6 (Maintenance)', 1, ['Woven'], 28, 32, 58, 540, 'Maintenance'],
+    ['C-L1', 'Unit C Line 1 (Zip Hoodies)', 2, ['Fleece', 'Knits'], 30, 34, 57, 540, 'Active'],
+    ['C-L2', 'Unit C Line 2 (Sweatshirts)', 2, ['Fleece', 'Knits'], 28, 32, 61, 640, 'Active'],
+    ['C-L3', 'Unit C Line 3 (Joggers)', 2, ['Fleece', 'Bottoms'], 26, 30, 60, 600, 'Active'],
+    ['C-L4', 'Unit C Line 4 (Kids Fleece)', 2, ['Kidswear', 'Fleece'], 24, 28, 63, 700, 'Active'],
+    ['D-L1', 'Unit D Line 1 (Basic Tees)', 3, ['Knits', 'T-Shirt'], 26, 30, 67, 940, 'Active'],
+    ['D-L2', 'Unit D Line 2 (Promo Polos)', 3, ['Knits', 'Polo'], 28, 32, 62, 760, 'Active'],
+  ] as const;
+
+  const lines = await SewingLine.create(
+    lineSpecs.map((s, idx) => ({
+      lineCode: s[0],
+      name: s[1],
+      factoryId: factories[s[2]]._id,
+      floor: (idx % 2) + 1,
+      productCategories: [...s[3]],
+      standardManpower: s[4],
+      maxManpower: s[5],
+      standardEfficiency: s[6],
       shift: 'General Shift',
       machineConfig: [
         { machineType: 'Single Needle Lockstitch', count: 14 },
         { machineType: '4-Thread Overlock', count: 10 },
         { machineType: 'Flatlock', count: 4 },
-        { machineType: 'Buttonhole', count: 2 },
       ],
       specialAttachments: ['Placket Folder', 'Collar Guide'],
-      dailyCapacity: 720,
-      status: 'Active',
+      dailyCapacity: s[7],
+      status: s[8],
       learningCurve,
-    },
-    {
-      lineCode: 'A-L2',
-      name: 'Line 2 (Knits Tees)',
-      factoryId: unitA._id,
-      floor: 1,
-      productCategories: ['Knits', 'Tops', 'T-Shirt'],
-      standardManpower: 26,
-      maxManpower: 30,
-      standardEfficiency: 65,
-      shift: 'General Shift',
-      machineConfig: [
-        { machineType: '4-Thread Overlock', count: 12 },
-        { machineType: 'Flatlock', count: 8 },
-        { machineType: 'Single Needle Lockstitch', count: 6 },
-      ],
-      specialAttachments: ['Neck Binding Folder'],
-      dailyCapacity: 900,
-      status: 'Active',
-      learningCurve,
-    },
-    {
-      lineCode: 'A-L3',
-      name: 'Line 3 (Fleece & Hoodies)',
-      factoryId: unitA._id,
-      floor: 2,
-      productCategories: ['Knits', 'Fleece', 'Kidswear'],
-      standardManpower: 32,
-      maxManpower: 36,
-      standardEfficiency: 58,
-      shift: 'General Shift',
-      machineConfig: [
-        { machineType: 'Single Needle Lockstitch', count: 12 },
-        { machineType: '4-Thread Overlock', count: 12 },
-        { machineType: 'Flatlock', count: 6 },
-        { machineType: 'Bartack', count: 2 },
-      ],
-      specialAttachments: ['Zipper Guide', 'Hood Cord Folder'],
-      dailyCapacity: 560,
-      status: 'Active',
-      learningCurve,
-    },
-    {
-      lineCode: 'A-L4',
-      name: 'Line 4 (Maintenance Hold)',
-      factoryId: unitA._id,
-      floor: 2,
-      productCategories: ['Knits', 'Tops'],
-      standardManpower: 24,
-      maxManpower: 28,
-      standardEfficiency: 60,
-      shift: 'General Shift',
-      machineConfig: [{ machineType: 'Single Needle Lockstitch', count: 12 }],
-      specialAttachments: [],
-      dailyCapacity: 600,
-      status: 'Maintenance',
-      learningCurve,
-    },
-    {
-      lineCode: 'B-L1',
-      name: 'Unit B Line 1 (Woven Shirts)',
-      factoryId: unitB._id,
-      floor: 1,
-      productCategories: ['Woven', 'Shirts', 'Tops'],
-      standardManpower: 35,
-      maxManpower: 40,
-      standardEfficiency: 62,
-      shift: 'General Shift',
-      machineConfig: [
-        { machineType: 'Single Needle Lockstitch', count: 22 },
-        { machineType: 'Feed of the Arm', count: 4 },
-        { machineType: 'Buttonhole', count: 2 },
-        { machineType: 'Button Attach', count: 2 },
-      ],
-      specialAttachments: ['Cuff Folder', 'Yoke Guide'],
-      dailyCapacity: 650,
-      status: 'Active',
-      learningCurve,
-    },
-    {
-      lineCode: 'B-L2',
-      name: 'Unit B Line 2 (Woven Bottoms)',
-      factoryId: unitB._id,
-      floor: 1,
-      productCategories: ['Woven', 'Bottoms'],
-      standardManpower: 30,
-      maxManpower: 34,
-      standardEfficiency: 55,
-      shift: 'General Shift',
-      machineConfig: [
-        { machineType: 'Single Needle Lockstitch', count: 16 },
-        { machineType: '5-Thread Overlock', count: 8 },
-        { machineType: 'Bartack', count: 4 },
-      ],
-      specialAttachments: ['Belt Loop Folder'],
-      dailyCapacity: 480,
-      status: 'Active',
-      learningCurve,
-    },
-  ]);
+    }))
+  );
 
-  // 5. Machines
-  await Machine.create([
-    { machineId: 'MCH-001', name: 'SNLS Juki DDL-8700', machineType: 'Single Needle Lockstitch', modelName: 'Juki DDL-8700', stitchType: 'Lockstitch 301', needleType: 'DBx1 #11', quantity: 24, factoryId: unitA._id, assignedLineId: lines[0]._id, compatibleOperations: ['Placket Attach', 'Topstitch', 'Collar Join'], status: 'In Use', maintenanceDueDate: '2027-02-15' },
-    { machineId: 'MCH-002', name: 'Overlock Pegasus M900', machineType: '4-Thread Overlock', modelName: 'Pegasus M900', stitchType: 'Overlock 514', needleType: 'DCx27 #11', quantity: 20, factoryId: unitA._id, assignedLineId: lines[0]._id, compatibleOperations: ['Shoulder Join', 'Side Seam', 'Sleeve Attach'], status: 'In Use', maintenanceDueDate: '2027-01-30' },
-    { machineId: 'MCH-003', name: 'Flatlock Yamato VC2700', machineType: 'Flatlock', modelName: 'Yamato VC2700', stitchType: 'Coverstitch 602', needleType: 'UY128GAS #11', quantity: 14, factoryId: unitA._id, assignedLineId: lines[1]._id, compatibleOperations: ['Bottom Hem', 'Sleeve Hem'], status: 'Available', maintenanceDueDate: '2027-03-10' },
-    { machineId: 'MCH-004', name: 'Buttonhole Brother HE-800', machineType: 'Buttonhole', modelName: 'Brother HE-800C', stitchType: 'Lockstitch BH', needleType: 'DPx5 #11', quantity: 4, factoryId: unitA._id, assignedLineId: lines[0]._id, compatibleOperations: ['Placket Buttonhole'], status: 'Available', maintenanceDueDate: '2027-01-12' },
-    { machineId: 'MCH-005', name: 'Bartack Juki LK-1900', machineType: 'Bartack', modelName: 'Juki LK-1900B', stitchType: 'Bartack', needleType: 'DPx5 #14', quantity: 3, factoryId: unitA._id, assignedLineId: lines[2]._id, compatibleOperations: ['Side Slit Tack', 'Pocket Tack'], status: 'Under Maintenance', maintenanceDueDate: '2026-12-28' },
-    { machineId: 'MCH-006', name: 'SNLS Brother S-7250', machineType: 'Single Needle Lockstitch', modelName: 'Brother S-7250A', stitchType: 'Lockstitch 301', needleType: 'DBx1 #14', quantity: 22, factoryId: unitB._id, assignedLineId: lines[4]._id, compatibleOperations: ['Collar Stitch', 'Cuff Attach', 'Front Placket'], status: 'In Use', maintenanceDueDate: '2027-02-20' },
-  ]);
+  // 5. Machines (20 records)
+  const machineTypes = ['Single Needle Lockstitch', '4-Thread Overlock', 'Flatlock', 'Buttonhole', 'Bartack', 'Feed of the Arm', 'Kansai Special', 'Button Attach'];
+  await Machine.create(
+    Array.from({ length: 20 }, (_, i) => ({
+      machineId: `MCH-${String(i + 1).padStart(3, '0')}`,
+      name: `${machineTypes[i % machineTypes.length]} #${i + 1}`,
+      machineType: machineTypes[i % machineTypes.length],
+      modelName: i % 2 === 0 ? 'Juki DDL-8700' : 'Pegasus M900',
+      stitchType: i % 3 === 0 ? 'Lockstitch 301' : 'Overlock 514',
+      needleType: 'DBx1 #11',
+      quantity: 4 + (i % 10),
+      factoryId: factories[i % factories.length]._id,
+      assignedLineId: lines[i]._id,
+      compatibleOperations: ['Shoulder Join', 'Side Seam', 'Hemming'],
+      status: i === 4 || i === 13 ? 'Under Maintenance' : i % 3 === 0 ? 'Available' : 'In Use',
+      maintenanceDueDate: `2027-0${(i % 3) + 1}-${String(10 + (i % 15)).padStart(2, '0')}`,
+    }))
+  );
 
-  // 6. Manpower (40 sewing operators + 6 helpers + 4 cutters)
-  const manpowerDocs: any[] = [];
+  // 6. Manpower (40 operators + 10 helpers + 10 cutters = 60 records)
   const skillsPool = ['Shoulder Join', 'Side Seam', 'Placket Attach', 'Sleeve Attach', 'Bottom Hem', 'Collar Join'];
+  const manpowerDocs: any[] = [];
   for (let i = 1; i <= 40; i++) {
     manpowerDocs.push({
       employeeId: `EMP-OP-${String(i).padStart(3, '0')}`,
       name: `Operator ${i}`,
       department: 'Sewing',
       designation: 'Sewing Operator',
-      factoryId: i <= 32 ? unitA._id : unitB._id,
-      assignedLineId: i <= 30 ? lines[0]._id : i <= 32 ? lines[1]._id : lines[4]._id,
+      factoryId: factories[i % factories.length]._id,
+      assignedLineId: lines[i % lines.length]._id,
       shift: 'General Shift',
       availability: i === 38 ? 'On Leave' : 'Available',
       skills: [skillsPool[i % skillsPool.length], skillsPool[(i + 1) % skillsPool.length]],
       skillLevel: i % 3 === 0 ? 'Advanced' : i % 2 === 0 ? 'Intermediate' : 'Beginner',
-      historicalEfficiency: 58 + (i % 15),
+      historicalEfficiency: 58 + (i % 14),
       isHelper: false,
     });
   }
-  for (let i = 1; i <= 6; i++) {
+  for (let i = 1; i <= 10; i++) {
     manpowerDocs.push({
       employeeId: `EMP-HP-${String(i).padStart(3, '0')}`,
       name: `Helper ${i}`,
       department: 'Sewing',
       designation: 'Helper',
-      factoryId: unitA._id,
-      assignedLineId: lines[0]._id,
+      factoryId: factories[i % factories.length]._id,
       shift: 'General Shift',
       availability: 'Available',
       skills: ['Trimming', 'Bundle Movement'],
@@ -321,13 +243,13 @@ async function seed() {
       isHelper: true,
     });
   }
-  for (let i = 1; i <= 4; i++) {
+  for (let i = 1; i <= 10; i++) {
     manpowerDocs.push({
       employeeId: `EMP-CT-${String(i).padStart(3, '0')}`,
       name: `Cutter ${i}`,
       department: 'Cutting',
       designation: 'Master Cutter',
-      factoryId: unitA._id,
+      factoryId: factories[i % factories.length]._id,
       shift: 'General Shift',
       availability: 'Available',
       skills: ['Spreading', 'Straight Knife Cutting'],
@@ -349,197 +271,203 @@ async function seed() {
     { code: 'INSP', name: 'Final Inspection', department: 'Quality', defaultSequence: 8, isInternal: true, standardLeadTimeDays: 1, responsibleDepartment: 'QA Dept', capacityUnit: 'lots/day' },
   ]);
 
-  // 8. Operation Breakdowns (totalSmv = 12.0 min for ST-POLO-101 matches worked example!)
-  await OperationBreakdown.create([
-    {
-      styleNo: 'ST-POLO-101',
-      styleName: 'Men Cotton Pique Polo',
-      productCategory: 'Knits',
-      version: 1,
-      approved: true,
-      operations: [
-        { sequence: 1, name: 'Shoulder Join', smv: 1.5, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 2, name: 'Placket Prepare & Attach', smv: 3.0, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Advanced', specialAttachment: 'Placket Folder', workstations: 2 },
-        { sequence: 3, name: 'Collar Join & Topstitch', smv: 2.2, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Advanced', workstations: 2 },
-        { sequence: 4, name: 'Sleeve Attach', smv: 1.6, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 5, name: 'Side Seam & Slit', smv: 1.8, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 6, name: 'Bottom & Sleeve Hem', smv: 1.2, machineType: 'Flatlock', stitchType: '602', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 7, name: 'Buttonhole & Attach', smv: 0.7, machineType: 'Buttonhole', stitchType: 'BH', skillRequired: 'Beginner', qualityCheckpoint: 'Final Stitch Check', workstations: 1 },
-      ],
-      totalSmv: 12.0,
-      processRoute: [
-        { processCode: 'CUT', processName: 'Cutting', sequence: 1, leadTimeDays: 2, isInternal: true },
-        { processCode: 'SEW', processName: 'Sewing', sequence: 2, leadTimeDays: 5, isInternal: true },
-        { processCode: 'FIN', processName: 'Finishing & Packing', sequence: 3, leadTimeDays: 2, isInternal: true },
-      ],
-    },
-    {
-      styleNo: 'ST-HOOD-204',
-      styleName: 'Graphic Fleece Hoodie',
-      productCategory: 'Fleece',
-      version: 1,
-      approved: true,
-      operations: [
-        { sequence: 1, name: 'Kangaroo Pocket Attach', smv: 2.8, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Intermediate', workstations: 2 },
-        { sequence: 2, name: 'Hood Assembly', smv: 2.5, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 2 },
-        { sequence: 3, name: 'Shoulder & Neck Join', smv: 2.2, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 4, name: 'Sleeve & Rib Cuff', smv: 3.1, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Advanced', workstations: 2 },
-        { sequence: 5, name: 'Bottom Band & Topstitch', smv: 3.4, machineType: 'Flatlock', stitchType: '602', skillRequired: 'Advanced', workstations: 2 },
-      ],
-      totalSmv: 14.0,
-      processRoute: [
-        { processCode: 'CUT', processName: 'Cutting', sequence: 1, leadTimeDays: 2, isInternal: true },
-        { processCode: 'PRT', processName: 'Printing (Chest Graphic)', sequence: 2, leadTimeDays: 3, isInternal: false },
-        { processCode: 'SEW', processName: 'Sewing', sequence: 3, leadTimeDays: 6, isInternal: true },
-        { processCode: 'FIN', processName: 'Finishing & Packing', sequence: 4, leadTimeDays: 2, isInternal: true },
-      ],
-    },
-    {
-      styleNo: 'ST-SHRT-301',
-      styleName: 'Men Oxford Dress Shirt',
-      productCategory: 'Woven',
-      version: 1,
-      approved: true,
-      operations: [
-        { sequence: 1, name: 'Collar & Cuff Prep', smv: 4.5, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Advanced', workstations: 2 },
-        { sequence: 2, name: 'Front Placket & Pocket', smv: 3.2, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Intermediate', workstations: 2 },
-        { sequence: 3, name: 'Yoke & Back Assembly', smv: 2.8, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Intermediate', workstations: 1 },
-        { sequence: 4, name: 'Side Seam (FOTA)', smv: 3.0, machineType: 'Feed of the Arm', stitchType: '401', skillRequired: 'Advanced', workstations: 2 },
-        { sequence: 5, name: 'Hem & Buttonhole', smv: 2.5, machineType: 'Buttonhole', stitchType: 'BH', skillRequired: 'Intermediate', workstations: 1 },
-      ],
-      totalSmv: 16.0,
-      processRoute: [
-        { processCode: 'CUT', processName: 'Cutting', sequence: 1, leadTimeDays: 2, isInternal: true },
-        { processCode: 'SEW', processName: 'Sewing', sequence: 2, leadTimeDays: 5, isInternal: true },
-        { processCode: 'WSH', processName: 'Enzyme Washing', sequence: 3, leadTimeDays: 2, isInternal: false },
-        { processCode: 'FIN', processName: 'Finishing & Packing', sequence: 4, leadTimeDays: 2, isInternal: true },
-      ],
-    },
-  ]);
+  // 8. Operation Breakdowns / Styles (20 styles!)
+  const styleTemplates = [
+    ['ST-POLO-101', 'Men Cotton Pique Polo', 'Knits', 12.0, false],
+    ['ST-HOOD-204', 'Graphic Fleece Hoodie', 'Fleece', 14.0, true],
+    ['ST-SHRT-301', 'Men Oxford Dress Shirt', 'Woven', 16.0, false],
+    ['ST-TEE-102', 'Crew Neck Basic Tee', 'Knits', 7.5, false],
+    ['ST-TEE-103', 'Oversized Drop Shoulder Tee', 'Knits', 8.5, true],
+    ['ST-POLO-104', 'Tipped Collar Pique Polo', 'Knits', 13.0, false],
+    ['ST-HEN-105', 'Long Sleeve Henley Top', 'Knits', 11.0, false],
+    ['ST-JOG-205', 'Brushed Fleece Jogger Pant', 'Fleece', 12.5, false],
+    ['ST-SWT-206', 'Raglan Crew Sweatshirt', 'Fleece', 11.5, true],
+    ['ST-ZIP-207', 'Full Zip Fleece Hoodie', 'Fleece', 17.5, false],
+    ['ST-CHN-302', 'Slim Fit Cotton Chino', 'Woven', 19.0, false],
+    ['ST-SHRT-303', 'Linen Blend Casual Shirt', 'Woven', 15.5, false],
+    ['ST-SHRT-304', 'Checkered Flannel Shirt', 'Woven', 16.5, false],
+    ['ST-KID-401', 'Kids Graphic Tee Set', 'Kidswear', 8.0, true],
+    ['ST-KID-402', 'Kids Fleece Tracksuit', 'Kidswear', 13.5, false],
+    ['ST-TNK-501', 'Ribbed Cotton Tank Top', 'Knits', 6.5, false],
+    ['ST-ACT-502', 'Dry-Fit Performance Tee', 'Knits', 9.0, false],
+    ['ST-ACT-503', 'Training Track Short', 'Knits', 10.0, false],
+    ['ST-DNM-601', 'Light Wash Denim Short', 'Woven', 18.0, false],
+    ['ST-POLO-602', 'Corporate Promo Polo', 'Knits', 10.5, false],
+  ] as const;
 
-  // 9. Thread Consumption (18 m/pc + 5% wastage for ST-POLO-101!)
-  await ThreadConsumption.create([
-    { styleNo: 'ST-POLO-101', operationName: 'Full Garment Combined', seamStitchType: '301 / 514 / 602', threadPosition: 'Combined', threadSpec: 'Poly Core 40/2', threadColour: 'Navy Blue', consumptionPerGarmentMetres: 18, wastagePct: 5, usableMetresPerCone: 5000 },
-    { styleNo: 'ST-HOOD-204', operationName: 'Assembly & Topstitch', seamStitchType: '514 / 602', threadPosition: 'Looper', threadSpec: 'Spun Poly 40/2', threadColour: 'Charcoal Grey', consumptionPerGarmentMetres: 24, wastagePct: 6, usableMetresPerCone: 5000 },
-    { styleNo: 'ST-SHRT-301', operationName: 'Shirt Lockstitch', seamStitchType: '301 / 401', threadPosition: 'Needle', threadSpec: 'Poly Core 50/2', threadColour: 'Sky Blue', consumptionPerGarmentMetres: 21, wastagePct: 5, usableMetresPerCone: 5000 },
-  ]);
+  const obs = await OperationBreakdown.create(
+    styleTemplates.map(([styleNo, styleName, productCategory, totalSmv, hasPrint]) => {
+      const s1 = Number((totalSmv * 0.2).toFixed(2));
+      const s2 = Number((totalSmv * 0.25).toFixed(2));
+      const s3 = Number((totalSmv * 0.2).toFixed(2));
+      const s4 = Number((totalSmv * 0.2).toFixed(2));
+      const s5 = Number((totalSmv - (s1 + s2 + s3 + s4)).toFixed(2));
+      return {
+        styleNo,
+        styleName,
+        productCategory,
+        version: 1,
+        approved: true,
+        operations: [
+          { sequence: 1, name: 'Shoulder / Front Prep', smv: s1, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
+          { sequence: 2, name: 'Placket / Pocket Attach', smv: s2, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Advanced', workstations: 2 },
+          { sequence: 3, name: 'Collar / Neck Assembly', smv: s3, machineType: 'Single Needle Lockstitch', stitchType: '301', skillRequired: 'Advanced', workstations: 2 },
+          { sequence: 4, name: 'Sleeve & Side Seam', smv: s4, machineType: '4-Thread Overlock', stitchType: '514', skillRequired: 'Intermediate', workstations: 1 },
+          { sequence: 5, name: 'Bottom Hem & Finishing', smv: s5, machineType: 'Flatlock', stitchType: '602', skillRequired: 'Intermediate', qualityCheckpoint: 'Final Stitch Check', workstations: 1 },
+        ],
+        totalSmv,
+        processRoute: hasPrint
+          ? [
+              { processCode: 'CUT', processName: 'Cutting', sequence: 1, leadTimeDays: 2, isInternal: true },
+              { processCode: 'PRT', processName: 'Printing (VAP)', sequence: 2, leadTimeDays: 3, isInternal: false },
+              { processCode: 'SEW', processName: 'Sewing', sequence: 3, leadTimeDays: 5, isInternal: true },
+              { processCode: 'FIN', processName: 'Finishing & Packing', sequence: 4, leadTimeDays: 2, isInternal: true },
+            ]
+          : [
+              { processCode: 'CUT', processName: 'Cutting', sequence: 1, leadTimeDays: 2, isInternal: true },
+              { processCode: 'SEW', processName: 'Sewing', sequence: 2, leadTimeDays: 5, isInternal: true },
+              { processCode: 'FIN', processName: 'Finishing & Packing', sequence: 3, leadTimeDays: 2, isInternal: true },
+            ],
+      };
+    })
+  );
 
-  // 10. Cutting Resources
-  const cutResources = await CuttingResource.create([
-    { resourceId: 'CT-TBL-01', name: 'Cutting Table 1 (Auto Spreader)', machineType: 'Spreading + Straight Knife', tableLengthM: 12, tableWidthM: 2.0, maxLayHeightPlies: 100, avgMinutesPerLay: 48, capacityPcsPerDay: 1600, requiredManpower: 4, factoryId: unitA._id, status: 'Available' },
-    { resourceId: 'CT-TBL-02', name: 'Cutting Table 2 (Manual)', machineType: 'Straight Knife', tableLengthM: 10, tableWidthM: 1.8, maxLayHeightPlies: 80, avgMinutesPerLay: 60, capacityPcsPerDay: 1280, requiredManpower: 4, factoryId: unitA._id, status: 'Available' },
-    { resourceId: 'CT-TBL-03', name: 'Unit B Table 1', machineType: 'Band Knife + Straight Knife', tableLengthM: 10, tableWidthM: 1.8, maxLayHeightPlies: 60, avgMinutesPerLay: 55, capacityPcsPerDay: 1000, requiredManpower: 3, factoryId: unitB._id, status: 'Available' },
-  ]);
+  // 9. Thread Consumption (20 specs — 1 per style)
+  const colours = ['Navy Blue', 'Charcoal Grey', 'Sky Blue', 'Jet Black', 'Heather Grey', 'Olive Green', 'Burgundy', 'Off White'];
+  await ThreadConsumption.create(
+    styleTemplates.map(([styleNo], i) => ({
+      styleNo,
+      operationName: 'Full Garment Combined',
+      seamStitchType: i % 2 === 0 ? '301 / 514 / 602' : '514 / 602',
+      threadPosition: i % 3 === 0 ? 'Combined' : i % 3 === 1 ? 'Looper' : 'Needle',
+      threadSpec: i % 2 === 0 ? 'Poly Core 40/2' : 'Spun Poly 40/2',
+      threadColour: colours[i % colours.length],
+      consumptionPerGarmentMetres: i === 0 ? 18 : 14 + (i % 12),
+      wastagePct: 5,
+      usableMetresPerCone: 5000,
+    }))
+  );
 
-  // 11. Materials (FAB-FLEECE-CHR intentionally short to demonstrate 4M Not Ready!)
-  await Material.create([
-    { materialCode: 'FAB-PIQUE-NVY', name: 'Cotton Pique 220 GSM', category: 'Fabric', specification: '100% Cotton, 220 GSM, 64"', colour: 'Navy Blue', uom: 'metres', supplier: 'KPR Mills', standardLeadTimeDays: 14, usableStock: 12000, allocatedStock: 1500, blockedStock: 0, incomingQty: 3000, expectedReceiptDate: '2026-12-26' },
-    { materialCode: 'FAB-FLEECE-CHR', name: 'Brushed Fleece 300 GSM', category: 'Fabric', specification: '80/20 Cotton Poly, 300 GSM', colour: 'Charcoal Grey', uom: 'metres', supplier: 'Vardhman Fabrics', standardLeadTimeDays: 18, usableStock: 2200, allocatedStock: 400, blockedStock: 200, incomingQty: 800, expectedReceiptDate: '2027-01-08' },
-    { materialCode: 'FAB-OXF-SKY', name: 'Oxford Cotton Woven', category: 'Fabric', specification: '100% Cotton Oxford 140 GSM', colour: 'Sky Blue', uom: 'metres', supplier: 'Arvind Mills', standardLeadTimeDays: 16, usableStock: 9500, allocatedStock: 1000, blockedStock: 0, incomingQty: 0 },
-    { materialCode: 'THR-PC40-NVY', name: 'Poly Core Thread 40/2 Navy', category: 'Sewing Thread', specification: '5000m Cone', colour: 'Navy Blue', uom: 'cones', supplier: 'Coats India', standardLeadTimeDays: 5, usableStock: 20, allocatedStock: 2, blockedStock: 0, incomingQty: 10 },
-    { materialCode: 'THR-SP40-CHR', name: 'Spun Poly Thread 40/2 Charcoal', category: 'Sewing Thread', specification: '5000m Cone', colour: 'Charcoal Grey', uom: 'cones', supplier: 'Coats India', standardLeadTimeDays: 5, usableStock: 15, allocatedStock: 0, blockedStock: 0, incomingQty: 5 },
-    { materialCode: 'TRM-BTN-NVY', name: '2-Hole Polo Button Navy', category: 'Trims', specification: '18L Matte', colour: 'Navy Blue', uom: 'pcs', supplier: 'YKK / Local Trim', standardLeadTimeDays: 7, usableStock: 25000, allocatedStock: 3000, blockedStock: 0, incomingQty: 0 },
-  ]);
+  // 10. Cutting Resources (20 tables)
+  const cutResources = await CuttingResource.create(
+    Array.from({ length: 20 }, (_, i) => ({
+      resourceId: `CT-TBL-${String(i + 1).padStart(2, '0')}`,
+      name: `Cutting Table ${i + 1}${i % 3 === 0 ? ' (Auto Spreader)' : ''}`,
+      machineType: i % 3 === 0 ? 'Spreading + Straight Knife' : 'Straight Knife',
+      tableLengthM: 10 + (i % 4),
+      tableWidthM: i % 2 === 0 ? 2.0 : 1.8,
+      maxLayHeightPlies: 60 + (i % 5) * 10,
+      avgMinutesPerLay: 48 + (i % 4) * 5,
+      capacityPcsPerDay: 1100 + (i % 6) * 120,
+      requiredManpower: 3 + (i % 2),
+      factoryId: factories[i % factories.length]._id,
+      status: i === 18 ? 'Maintenance' : 'Available',
+    }))
+  );
 
-  // 12. Orders
-  const [ord1, ord2, ord3, ord4] = await Order.create([
-    {
-      internalOrderNo: 'ORD-2026-0001',
-      buyerName: 'Nordic Wear',
-      buyerPoNo: 'PO-NW-8841',
-      factoryId: unitA._id,
-      styleNo: 'ST-POLO-101',
-      styleDescription: 'Men Cotton Pique Polo',
-      productCategory: 'Knits',
-      totalQuantity: 3000,
+  // 11. Materials (20 materials — 3 intentionally short to showcase 4M warnings!)
+  const matList = [
+    ['FAB-PIQUE-NVY', 'Cotton Pique 220 GSM', 'Fabric', 'Navy Blue', 'metres', 18000, 1500, 4000],
+    ['FAB-FLEECE-CHR', 'Brushed Fleece 300 GSM', 'Fabric', 'Charcoal Grey', 'metres', 1800, 600, 400], // Shortage!
+    ['FAB-OXF-SKY', 'Oxford Cotton Woven', 'Fabric', 'Sky Blue', 'metres', 14000, 1000, 2000],
+    ['FAB-JRSY-BLK', 'Single Jersey 180 GSM', 'Fabric', 'Jet Black', 'metres', 22000, 2000, 5000],
+    ['FAB-JRSY-HTR', 'Cotton Melange Jersey', 'Fabric', 'Heather Grey', 'metres', 16000, 1200, 3000],
+    ['FAB-TWIL-OLV', 'Cotton Twill 260 GSM', 'Fabric', 'Olive Green', 'metres', 1200, 500, 300], // Shortage!
+    ['FAB-LINN-WHT', 'Linen Cotton Blend', 'Fabric', 'Off White', 'metres', 11000, 800, 1500],
+    ['FAB-FLNL-BRG', 'Brushed Flannel Check', 'Fabric', 'Burgundy', 'metres', 9500, 500, 1000],
+    ['FAB-DRYF-NVY', 'Poly Dry-Fit Mesh', 'Fabric', 'Navy Blue', 'metres', 15000, 1000, 2500],
+    ['FAB-DNM-IND', 'Light Indigo Denim', 'Fabric', 'Indigo', 'metres', 1500, 700, 200], // Shortage!
+    ['THR-PC40-NVY', 'Poly Core Thread 40/2', 'Sewing Thread', 'Navy Blue', 'cones', 60, 4, 20],
+    ['THR-SP40-CHR', 'Spun Poly Thread 40/2', 'Sewing Thread', 'Charcoal Grey', 'cones', 50, 2, 15],
+    ['THR-PC50-SKY', 'Poly Core Thread 50/2', 'Sewing Thread', 'Sky Blue', 'cones', 45, 2, 10],
+    ['THR-PC40-BLK', 'Poly Core Thread 40/2', 'Sewing Thread', 'Jet Black', 'cones', 80, 6, 20],
+    ['TRM-BTN-NVY', '2-Hole Polo Button 18L', 'Trims', 'Navy Blue', 'pcs', 45000, 3000, 10000],
+    ['TRM-ZIP-CHR', 'Metal Open-End Zip 24"', 'Trims', 'Charcoal Grey', 'pcs', 12000, 1000, 4000],
+    ['TRM-LBL-MAIN', 'Woven Brand Neck Label', 'Trims', 'Standard', 'pcs', 80000, 5000, 20000],
+    ['TRM-HNG-EXP', 'Export Barcode Hangtag', 'Accessories', 'Standard', 'pcs', 90000, 6000, 25000],
+    ['TRM-PLY-BAG', 'Self-Seal Polybag', 'Accessories', 'Clear', 'pcs', 100000, 8000, 30000],
+    ['TRM-CTN-5PLY', '5-Ply Export Carton', 'Accessories', 'Kraft', 'pcs', 8000, 500, 2000],
+  ] as const;
+
+  await Material.create(
+    matList.map(([code, name, category, colour, uom, usable, allocated, incoming], i) => ({
+      materialCode: code,
+      name,
+      category,
+      specification: category === 'Fabric' ? 'Export Quality Certified' : 'Approved Trim Spec',
+      colour,
+      uom,
+      supplier: i % 2 === 0 ? 'KPR Mills' : 'Vardhman Fabrics',
+      standardLeadTimeDays: 7 + (i % 12),
+      usableStock: usable,
+      allocatedStock: allocated,
+      blockedStock: i === 1 ? 200 : 0,
+      incomingQty: incoming,
+      expectedReceiptDate: '2027-01-08',
+    }))
+  );
+
+  // 12. Buyer Orders (20 Orders!)
+  const buyers = ['Nordic Wear', 'Urban Thread Co', 'Highland Apparel', 'Apex Retail', 'Harbour Goods', 'Metro Style', 'Peak Active', 'Sunline Kids'];
+  const statuses: Array<'In Production' | 'In Planning' | 'Approved' | 'Draft Review' | 'Completed'> = [
+    'In Production', 'In Planning', 'Approved', 'Draft Review', 'Completed',
+  ];
+
+  const orderDocs = styleTemplates.map(([styleNo, styleName, category], i) => {
+    const qty = i === 0 ? 3000 : 1200 + (i % 6) * 400;
+    const matIdx = i % 10;
+    const [matCode, matName] = matList[matIdx];
+    const shipDay = String(Math.min(28, 6 + i)).padStart(2, '0');
+    const shipDate = i < 12 ? `2027-01-${shipDay}` : `2027-02-${String(i - 10).padStart(2, '0')}`;
+    const status = i === 0 ? 'In Production' : i === 1 ? 'In Planning' : i === 2 ? 'Approved' : i === 3 ? 'Draft Review' : statuses[i % statuses.length];
+    const colour = colours[i % colours.length];
+
+    return {
+      internalOrderNo: `ORD-2026-${String(i + 1).padStart(4, '0')}`,
+      buyerName: buyers[i % buyers.length],
+      buyerPoNo: `PO-${String(1000 + i * 137)}`,
+      factoryId: factories[i % factories.length]._id,
+      styleNo,
+      styleDescription: styleName,
+      productCategory: category,
+      totalQuantity: qty,
       colourSizeMatrix: [
-        { colour: 'Navy Blue', sizes: { S: 300, M: 600, L: 600, XL: 300 }, colourTotal: 1800 },
-        { colour: 'Heather Grey', sizes: { S: 200, M: 400, L: 400, XL: 200 }, colourTotal: 1200 },
+        {
+          colour,
+          sizes: {
+            S: Math.round(qty * 0.2),
+            M: Math.round(qty * 0.3),
+            L: Math.round(qty * 0.3),
+            XL: qty - Math.round(qty * 0.8),
+          },
+          colourTotal: qty,
+        },
       ],
-      orderDate: '2026-12-10',
-      requiredDeliveryDate: '2027-01-12',
-      shipmentDate: '2027-01-15',
-      shipmentSplits: [{ splitNo: 1, quantity: 3000, shipmentDate: '2027-01-15' }],
-      fabricDetails: '100% Cotton Pique 220 GSM',
-      materialRefs: [{ materialCode: 'FAB-PIQUE-NVY', materialName: 'Cotton Pique 220 GSM', requiredQty: 4200, allowancePct: 5, uom: 'metres' }],
-      specialInstructions: 'Export carton packing, barcode hangtag mandatory',
-      status: 'In Production',
-      approvedBy: 'Priya Menon',
-      approvedAt: new Date('2026-12-12'),
-    },
-    {
-      internalOrderNo: 'ORD-2026-0002',
-      buyerName: 'Urban Thread Co',
-      buyerPoNo: 'PO-UTC-4410',
-      factoryId: unitA._id,
-      styleNo: 'ST-HOOD-204',
-      styleDescription: 'Graphic Fleece Hoodie',
-      productCategory: 'Fleece',
-      totalQuantity: 2400,
-      colourSizeMatrix: [
-        { colour: 'Charcoal Grey', sizes: { S: 400, M: 800, L: 800, XL: 400 }, colourTotal: 2400 },
-      ],
-      orderDate: '2026-12-14',
-      requiredDeliveryDate: '2027-01-08',
-      shipmentDate: '2027-01-11',
-      shipmentSplits: [{ splitNo: 1, quantity: 2400, shipmentDate: '2027-01-11' }],
-      fabricDetails: 'Brushed Fleece 300 GSM',
-      materialRefs: [{ materialCode: 'FAB-FLEECE-CHR', materialName: 'Brushed Fleece 300 GSM', requiredQty: 4500, allowancePct: 5, uom: 'metres' }],
-      specialInstructions: 'Chest pigment print by approved vendor',
-      status: 'In Planning',
-      approvedBy: 'Priya Menon',
-      approvedAt: new Date('2026-12-15'),
-    },
-    {
-      internalOrderNo: 'ORD-2026-0003',
-      buyerName: 'Highland Apparel',
-      buyerPoNo: 'PO-HL-9920',
-      factoryId: unitB._id,
-      styleNo: 'ST-SHRT-301',
-      styleDescription: 'Men Oxford Dress Shirt',
-      productCategory: 'Woven',
-      totalQuantity: 2000,
-      colourSizeMatrix: [
-        { colour: 'Sky Blue', sizes: { S: 300, M: 700, L: 700, XL: 300 }, colourTotal: 2000 },
-      ],
-      orderDate: '2026-12-16',
-      requiredDeliveryDate: '2027-01-20',
-      shipmentDate: '2027-01-22',
-      shipmentSplits: [{ splitNo: 1, quantity: 2000, shipmentDate: '2027-01-22' }],
-      fabricDetails: 'Oxford Cotton Woven 140 GSM',
-      materialRefs: [{ materialCode: 'FAB-OXF-SKY', materialName: 'Oxford Cotton Woven', requiredQty: 3200, allowancePct: 5, uom: 'metres' }],
-      specialInstructions: 'Stand collar packing with butterfly pin',
-      status: 'Approved',
-      approvedBy: 'Priya Menon',
-      approvedAt: new Date('2026-12-18'),
-    },
-    {
-      internalOrderNo: 'ORD-2026-0004',
-      buyerName: 'Apex Retail',
-      buyerPoNo: 'PO-AR-1007',
-      factoryId: unitA._id,
-      styleNo: 'ST-POLO-101',
-      styleDescription: 'Men Cotton Pique Polo (Repeat)',
-      productCategory: 'Knits',
-      totalQuantity: 1500,
-      colourSizeMatrix: [
-        { colour: 'Navy Blue', sizes: { S: 250, M: 500, L: 500, XL: 250 }, colourTotal: 1500 },
-      ],
-      orderDate: '2026-12-21',
-      requiredDeliveryDate: '2027-01-28',
-      shipmentDate: '2027-01-30',
-      shipmentSplits: [],
-      fabricDetails: '100% Cotton Pique 220 GSM',
-      materialRefs: [{ materialCode: 'FAB-PIQUE-NVY', materialName: 'Cotton Pique 220 GSM', requiredQty: 2100, allowancePct: 5, uom: 'metres' }],
-      reviewWarnings: ['Shipment split not specified — confirm single shipment', 'Verify fabric allocation against ORD-2026-0001'],
-      status: 'Draft Review',
-    },
-  ]);
+      orderDate: `2026-12-${String(Math.max(1, 20 - (i % 14))).padStart(2, '0')}`,
+      requiredDeliveryDate: shipDate,
+      shipmentDate: shipDate,
+      shipmentSplits: [{ splitNo: 1, quantity: qty, shipmentDate: shipDate }],
+      fabricDetails: matName,
+      materialRefs: [{ materialCode: matCode, materialName: matName, requiredQty: Math.round(qty * 1.4), allowancePct: 5, uom: 'metres' }],
+      specialInstructions: 'Export packing, barcode hangtag required',
+      reviewWarnings: status === 'Draft Review' ? ['Confirm fabric arrival date before approval'] : [],
+      status,
+      approvedBy: status !== 'Draft Review' ? 'Priya Menon' : undefined,
+      approvedAt: status !== 'Draft Review' ? new Date('2026-12-16') : undefined,
+    };
+  });
 
-  // 13. Generate Plan Versions using the pure calculation engine
-  const obs = await OperationBreakdown.find().lean();
-  const buildPlan = async (order: any, line: any, cutRes: any, startIso: string, status: 'Approved' | 'Draft' | 'Locked', versionNumber = 1) => {
+  const createdOrders = await Order.create(orderDocs);
+
+  // 13. Generate Plan Versions via the real calculation engine for every non-Draft order
+  let plansCreated = 0;
+  for (let i = 0; i < createdOrders.length; i++) {
+    const order = createdOrders[i];
+    if (order.status === 'Draft Review') continue;
     const ob = obs.find((o) => o.styleNo === order.styleNo)!;
+    const line = lines.find((l) => String(l.factoryId) === String(order.factoryId) && l.status === 'Active') || lines[i % lines.length];
+    const cutRes = cutResources[i % cutResources.length];
+
     const sewCapRes = calcSewingDailyCapacity({
       operators: line.standardManpower,
       netMinutesPerDay: 480,
@@ -576,13 +504,14 @@ async function seed() {
 
     const readiness = evaluate4MReadiness({
       manpower: { status: 'Ready', details: `${line.standardManpower} qualified operators available` },
-      machine: { status: 'Ready', details: 'Required machines assigned and operational' },
+      machine: { status: i % 5 === 0 ? 'Partially Ready' : 'Ready', details: i % 5 === 0 ? '1 special machine on standby' : 'All required machines ready' },
       material: shortage
         ? { status: 'Not Ready', details: matNotes.join('; '), shortageCount: matNotes.length }
-        : { status: 'Ready', details: 'All materials in stock' },
+        : { status: 'Ready', details: 'All materials confirmed in stock' },
       method: { status: 'Ready', details: `Approved OB v${ob.version}, Total SMV ${ob.totalSmv} min` },
     });
 
+    const startIso = `2026-12-${String(21 + (i % 8)).padStart(2, '0')}`;
     const sched = buildDeliveryBasedSchedule({
       orderQuantity: order.totalQuantity,
       earliestStartDate: startIso,
@@ -618,12 +547,19 @@ async function seed() {
     const mEff = calcMarkerEfficiencyPct({ patternArea: 8.4, markerLength: 6, usableFabricWidth: 2 });
     const fab = calcFabricRequirement({ consumptionPerGarment: 1.4, plannedCutQty: order.totalQuantity, allowancePct: 5 });
 
-    return PlanVersion.create({
+    const planStatus: 'Locked' | 'Approved' | 'Draft' =
+      order.status === 'In Production' || order.status === 'Completed'
+        ? 'Locked'
+        : order.status === 'Approved'
+          ? 'Approved'
+          : 'Draft';
+
+    await PlanVersion.create({
       planId: `PLAN-${order.internalOrderNo}`,
       orderId: order._id,
       factoryId: order.factoryId,
-      versionNumber,
-      status,
+      versionNumber: 1,
+      status: planStatus,
       snapshot: {
         garmentSmv: ob.totalSmv,
         plannedEfficiency: line.standardEfficiency / 100,
@@ -643,7 +579,7 @@ async function seed() {
       readiness: {
         overallStatus: readiness.overallStatus,
         manpower: { status: 'Ready', details: `${line.standardManpower} qualified operators available` },
-        machine: { status: 'Ready', details: 'Required machines assigned' },
+        machine: { status: i % 5 === 0 ? 'Partially Ready' : 'Ready', details: i % 5 === 0 ? '1 special machine on standby' : 'Required machines ready' },
         material: shortage
           ? { status: 'Not Ready', details: matNotes.join('; '), shortageCount: matNotes.length }
           : { status: 'Ready', details: 'All materials in stock' },
@@ -695,59 +631,69 @@ async function seed() {
         dailyTargets,
       },
       taMilestones: [
-        { milestone: 'Order Confirmation / PPM', owner: 'Merchandising', plannedDate: order.orderDate, actualDate: order.approvedAt?.toISOString().slice(0, 10), status: 'Completed' },
-        { milestone: 'Fabric & Trim In-House', owner: 'Procurement', plannedDate: addWorkingDays(startIso, -2, calConfig), status: shortage ? 'Delayed' : 'Completed' },
-        ...sched.processBlocks.map((b) => ({
+        { milestone: 'Order Confirmation / PPM', owner: 'Merchandising', plannedDate: order.orderDate, actualDate: order.orderDate, status: 'Completed' },
+        { milestone: 'Fabric & Trim In-House', owner: 'Procurement', plannedDate: addWorkingDays(startIso, -2, calConfig), actualDate: shortage ? undefined : addWorkingDays(startIso, -3, calConfig), status: shortage ? 'Delayed' : 'Completed' },
+        ...sched.processBlocks.map((b, bIdx) => ({
           milestone: b.processName,
           owner: b.isInternal ? b.processName : 'Job Work',
           plannedDate: b.endDate,
-          status: b.processCode === 'CUT' && status === 'Locked' ? 'Completed' : 'Pending',
+          actualDate: order.status === 'Completed' || (planStatus === 'Locked' && bIdx === 0) ? b.endDate : undefined,
+          status: order.status === 'Completed' ? 'Completed' : planStatus === 'Locked' && bIdx === 0 ? 'Completed' : planStatus === 'Locked' && bIdx === 1 ? 'In Progress' : 'Pending',
         })),
-        { milestone: 'Final Inspection & Shipment', owner: 'QA / Dispatch', plannedDate: order.shipmentDate, status: 'Pending' },
+        { milestone: 'Final Inspection & Shipment', owner: 'QA / Dispatch', plannedDate: order.shipmentDate, actualDate: order.status === 'Completed' ? order.shipmentDate : undefined, status: order.status === 'Completed' ? 'Completed' : 'Pending' },
       ],
-      reasonForChange: versionNumber === 1 ? 'Initial baseline plan' : 'Approved after PPC capacity review',
+      reasonForChange: 'Initial baseline plan',
       createdBy: 'Karthik Subramanian',
-      approvedBy: status !== 'Draft' ? 'Priya Menon' : undefined,
-      approvedAt: status !== 'Draft' ? new Date('2026-12-16') : undefined,
-      lockedBy: status === 'Locked' ? 'Priya Menon' : undefined,
-      lockedAt: status === 'Locked' ? new Date('2026-12-17') : undefined,
+      approvedBy: planStatus !== 'Draft' ? 'Priya Menon' : undefined,
+      approvedAt: planStatus !== 'Draft' ? new Date('2026-12-16') : undefined,
+      lockedBy: planStatus === 'Locked' ? 'Priya Menon' : undefined,
+      lockedAt: planStatus === 'Locked' ? new Date('2026-12-17') : undefined,
     });
-  };
+    plansCreated++;
+  }
 
-  await buildPlan(ord1, lines[0], cutResources[0], '2026-12-21', 'Locked', 1);
-  await buildPlan(ord2, lines[2], cutResources[1], '2026-12-23', 'Draft', 1);
-  await buildPlan(ord3, lines[4], cutResources[2], '2026-12-24', 'Approved', 1);
-
-  // 14. Actual Production Entries (Cutting & Sewing for ORD-2026-0001)
-  const actualRows = [
-    { date: '2026-12-17', processType: 'Cutting', plannedQty: 1600, actualQty: 1580, rejectedQty: 12, manpowerPresent: 4, workingHours: 8 },
-    { date: '2026-12-18', processType: 'Cutting', plannedQty: 1400, actualQty: 1420, rejectedQty: 8, manpowerPresent: 4, workingHours: 8 },
-    { date: '2026-12-19', processType: 'Sewing', plannedQty: 432, actualQty: 410, rejectedQty: 5, manpowerPresent: 30, workingHours: 8 },
-    { date: '2026-12-21', processType: 'Sewing', plannedQty: 540, actualQty: 555, rejectedQty: 4, manpowerPresent: 30, workingHours: 8 },
-    { date: '2026-12-22', processType: 'Sewing', plannedQty: 648, actualQty: 620, rejectedQty: 6, manpowerPresent: 29, workingHours: 8 },
-  ];
-  for (const r of actualRows) {
-    const v = calcVariance(r.actualQty, r.plannedQty);
-    await ActualProduction.create({
-      ...r,
-      orderId: ord1._id,
-      factoryId: unitA._id,
-      lineId: r.processType === 'Sewing' ? lines[0]._id : undefined,
-      lineName: r.processType === 'Sewing' ? lines[0].name : undefined,
+  // 14. Actual Production Entries (20 rows — Cutting & Sewing)
+  const actualRows = Array.from({ length: 20 }, (_, i) => {
+    const day = String(1 + (i % 20)).padStart(2, '0');
+    const isCutting = i % 3 === 0;
+    const plannedQty = isCutting ? 1200 + (i % 4) * 150 : 520 + (i % 5) * 60;
+    const delta = ((i % 5) - 2) * 28;
+    const actualQty = Math.max(100, plannedQty + delta);
+    const v = calcVariance(actualQty, plannedQty);
+    const ord = createdOrders[i % 5];
+    const line = lines[i % 5];
+    return {
+      date: `2026-12-${day}`,
+      orderId: ord._id,
+      factoryId: ord.factoryId,
+      processType: isCutting ? 'Cutting' : 'Sewing',
+      lineId: isCutting ? undefined : line._id,
+      lineName: isCutting ? undefined : line.name,
+      plannedQty,
+      actualQty,
+      rejectedQty: 3 + (i % 8),
+      manpowerPresent: isCutting ? 4 : 26 + (i % 6),
+      workingHours: 8,
       dailyVariance: v.dailyVariance,
       achievementPct: v.achievementPct,
       enteredBy: 'Deepa Krishnan',
-    });
-  }
+    };
+  });
+  await ActualProduction.create(actualRows);
 
-  // 15. Initial Audit Logs
-  await AuditLog.create([
-    { userName: 'Priya Menon', userRole: 'PPC Manager', action: 'APPROVE', entityType: 'Order', summary: 'Approved ORD-2026-0001 (Nordic Wear / ST-POLO-101)' },
-    { userName: 'Priya Menon', userRole: 'PPC Manager', action: 'LOCK_PLAN', entityType: 'PlanVersion', summary: 'Locked PLAN-ORD-2026-0001 v1 for production execution' },
-    { userName: 'Deepa Krishnan', userRole: 'Supervisor', action: 'CREATE_ACTUAL', entityType: 'ActualProduction', summary: 'Recorded sewing output for ORD-2026-0001 (620 / 648 pcs)' },
-  ]);
+  // 15. Audit Logs (20 rows)
+  await AuditLog.create(
+    Array.from({ length: 20 }, (_, i) => ({
+      userName: i % 3 === 0 ? 'Priya Menon' : i % 3 === 1 ? 'Karthik Subramanian' : 'Deepa Krishnan',
+      userRole: i % 3 === 0 ? 'PPC Manager' : i % 3 === 1 ? 'Planner' : 'Supervisor',
+      action: i % 4 === 0 ? 'APPROVE_PLAN' : i % 4 === 1 ? 'CREATE' : i % 4 === 2 ? 'LOCK_PLAN' : 'CREATE_ACTUAL',
+      entityType: i % 4 === 3 ? 'ActualProduction' : i % 4 === 1 ? 'Order' : 'PlanVersion',
+      summary: `Seeded event #${i + 1} for ORD-2026-${String(i + 1).padStart(4, '0')}`,
+    }))
+  );
 
-  console.log('Seed completed successfully!');
+  console.log('20-entry seed completed successfully!');
+  console.log(`  Factories: ${factories.length} | Lines: ${lines.length} | Styles/OBs: ${obs.length} | Orders: ${createdOrders.length} | Plans: ${plansCreated} | Actuals: ${actualRows.length}`);
   console.log('Demo accounts (password: password123):');
   console.log('  Admin:       admin@plantool.local');
   console.log('  PPC Manager: manager@plantool.local');
