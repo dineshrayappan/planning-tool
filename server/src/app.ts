@@ -12,6 +12,8 @@ import orderRoutes from './routes/orders';
 import planRoutes from './routes/plans';
 import actualRoutes from './routes/actuals';
 import reportRoutes from './routes/reports';
+import referenceStyleRoutes from './routes/referenceStyles';
+import uploadedMasterRoutes from './routes/uploadedMasters';
 
 const app = express();
 
@@ -71,6 +73,8 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/plans', planRoutes);
 app.use('/api/actuals', actualRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/reference-styles', referenceStyleRoutes);
+app.use('/api/uploaded-masters', uploadedMasterRoutes);
 
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', err);

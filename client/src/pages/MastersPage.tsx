@@ -31,6 +31,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, downloadFile } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
+import {
+  SmvMasterSection,
+  OperationMasterSection,
+  ObtcChartSection,
+  CapacityMaterialSection,
+} from '../components/UploadedMastersSections';
 
 interface FormFieldDef {
   name: string;
@@ -178,6 +184,7 @@ const MASTER_DEFS: MasterDef[] = [
       { title: 'Style No', dataIndex: 'styleNo', width: 130 },
       { title: 'Style Name', dataIndex: 'styleName' },
       { title: 'Category', dataIndex: 'productCategory' },
+      { title: 'Complexity', dataIndex: 'complexity', render: (v: string) => v || '—', width: 105 },
       { title: 'Version', dataIndex: 'version', render: (v: number) => `v${v}`, width: 90 },
       { title: 'Ops Count', dataIndex: 'operations', render: (v: any[]) => v?.length || 0 },
       { title: 'Total SMV', dataIndex: 'totalSmv', render: (v: number) => <strong>{v} min</strong> },
@@ -186,7 +193,8 @@ const MASTER_DEFS: MasterDef[] = [
     formFields: [
       { name: 'styleNo', label: 'Style No', required: true, placeholder: 'e.g. ST-TEE-401' },
       { name: 'styleName', label: 'Style Name', required: true, placeholder: 'e.g. Crew Neck Cotton Tee' },
-      { name: 'productCategory', label: 'Product Category', type: 'select', options: ['Knits', 'Woven', 'Fleece', 'Kidswear', 'Tops', 'Bottoms'], initialValue: 'Knits', required: true },
+      { name: 'productCategory', label: 'Product Category', type: 'select', options: ['Kids', 'Women', 'Men', 'Babies', 'Knits', 'Woven', 'Fleece', 'Kidswear', 'Tops', 'Bottoms'], initialValue: 'Kids', required: true },
+      { name: 'complexity', label: 'Complexity', type: 'select', options: ['Basic', 'Medium', 'Hard'], initialValue: 'Basic', required: true },
       { name: 'version', label: 'Version', type: 'number', initialValue: 1, required: true },
       { name: 'totalSmv', label: 'Total Garment SMV (min)', type: 'number', required: true, placeholder: 'e.g. 9.5' },
       { name: 'approved', label: 'Approved for Planning', type: 'switch', initialValue: true },
@@ -300,6 +308,7 @@ const MASTER_DEFS: MasterDef[] = [
 export const MastersPage: React.FC = () => {
   const { selectedFactoryId, user } = useAuth();
   const queryClient = useQueryClient();
+  const [sectionTab, setSectionTab] = useState<'smv' | 'operations' | 'ob-thread' | 'cap-mat' | 'factory'>('smv');
   const [activeKey, setActiveKey] = useState('factories');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -420,79 +429,102 @@ export const MastersPage: React.FC = () => {
     <div>
       <div className="page-header">
         <div>
+          <Typography.Text style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.12em', color: '#3B82F6' }}>
+            Production setup
+          </Typography.Text>
           <h2>Master Data</h2>
           <Typography.Text style={{ color: '#64748B' }}>
-            Add records manually, edit inline, or bulk import/export Excel across all 10 masters.
+            Maintain operation standards, style SAM values, OB & thread consumption charts, and factory masters.
           </Typography.Text>
         </div>
-        <Space wrap>
-          <Button
-            icon={<DownloadOutlined />}
-            onClick={() => downloadFile(`/masters/${activeKey}/export`, `${activeKey}.xlsx`)}
-          >
-            Export Excel
-          </Button>
-          <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleImport}>
-            <Button icon={<UploadOutlined />}>Import Excel</Button>
-          </Upload>
-          <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
-            Add {currentDef.singular}
-          </Button>
-        </Space>
+        {sectionTab === 'factory' && (
+          <Space wrap>
+            <Button
+              icon={<DownloadOutlined />}
+              onClick={() => downloadFile(`/masters/${activeKey}/export`, `${activeKey}.xlsx`)}
+            >
+              Export Excel
+            </Button>
+            <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleImport}>
+              <Button icon={<UploadOutlined />}>Import Excel</Button>
+            </Upload>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
+              Add {currentDef.singular}
+            </Button>
+          </Space>
+        )}
       </div>
 
       <Card className="stat-card">
         <Tabs
-          activeKey={activeKey}
-          onChange={(k) => {
-            setActiveKey(k);
-            setSearch('');
-          }}
-          items={MASTER_DEFS.map((m) => ({ key: m.key, label: m.label }))}
-        />
-
-        <Input
-          allowClear
-          prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-          placeholder={`Search ${currentDef.label.toLowerCase()}...`}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{ width: 280, marginBottom: 16 }}
-        />
-
-        <Table
-          loading={isLoading}
-          rowKey="_id"
-          dataSource={data}
-          pagination={{ pageSize: 10 }}
-          scroll={{ x: 900 }}
-          columns={[
-            ...currentDef.columns,
+          activeKey={sectionTab}
+          onChange={(k) => setSectionTab(k as any)}
+          items={[
+            { key: 'smv', label: 'Styles (SMV Master)', children: <SmvMasterSection /> },
+            { key: 'operations', label: 'Operation Master', children: <OperationMasterSection /> },
+            { key: 'ob-thread', label: 'OB & Thread Consumption', children: <ObtcChartSection /> },
+            { key: 'cap-mat', label: 'Efficiency & Materials', children: <CapacityMaterialSection /> },
             {
-              title: 'Action',
-              width: canDeactivate ? (activeKey === 'operation-breakdowns' ? 230 : 160) : (activeKey === 'operation-breakdowns' ? 160 : 90),
-              render: (_: any, r: any) => (
-                <Space size={6}>
-                  {activeKey === 'operation-breakdowns' && (
-                    <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingStyle(r)}>
-                      Details
-                    </Button>
-                  )}
-                  <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>
-                    Edit
-                  </Button>
-                  {canDeactivate && (
-                    <Popconfirm
-                      title="Deactivate this record? Existing approved plans will not be changed."
-                      onConfirm={() => deactivateMutation.mutate(r._id)}
-                      okText="Deactivate"
-                    >
-                      <Button size="small" danger icon={<DeleteOutlined />}>
-                        Off
-                      </Button>
-                    </Popconfirm>
-                  )}
-                </Space>
+              key: 'factory',
+              label: 'All Factory Masters (10)',
+              children: (
+                <>
+                  <Tabs
+                    activeKey={activeKey}
+                    onChange={(k) => {
+                      setActiveKey(k);
+                      setSearch('');
+                    }}
+                    items={MASTER_DEFS.map((m) => ({ key: m.key, label: m.label }))}
+                  />
+
+                  <Input
+                    allowClear
+                    prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+                    placeholder={`Search ${currentDef.label.toLowerCase()}...`}
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    style={{ width: 280, marginBottom: 16 }}
+                  />
+
+                  <Table
+                    loading={isLoading}
+                    rowKey="_id"
+                    dataSource={data}
+                    pagination={{ pageSize: 10 }}
+                    scroll={{ x: 900 }}
+                    columns={[
+                      ...currentDef.columns,
+                      {
+                        title: 'Action',
+                        width: canDeactivate ? (activeKey === 'operation-breakdowns' ? 230 : 160) : (activeKey === 'operation-breakdowns' ? 160 : 90),
+                        render: (_: any, r: any) => (
+                          <Space size={6}>
+                            {activeKey === 'operation-breakdowns' && (
+                              <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingStyle(r)}>
+                                Details
+                              </Button>
+                            )}
+                            <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>
+                              Edit
+                            </Button>
+                            {canDeactivate && (
+                              <Popconfirm
+                                title="Deactivate this record? Existing approved plans will not be changed."
+                                onConfirm={() => deactivateMutation.mutate(r._id)}
+                                okText="Deactivate"
+                              >
+                                <Button size="small" danger icon={<DeleteOutlined />}>
+                                  Off
+                                </Button>
+                              </Popconfirm>
+                            )}
+                          </Space>
+                        ),
+                      },
+                    ]}
+                  />
+                </>
               ),
             },
           ]}

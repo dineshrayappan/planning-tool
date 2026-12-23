@@ -5,6 +5,7 @@ import { FactoryCalendar } from '../models/FactoryCalendar';
 import { SewingLine } from '../models/SewingLine';
 import { CuttingResource } from '../models/CuttingResource';
 import { OperationBreakdown } from '../models/OperationBreakdown';
+import { BuyerStyleProfile } from '../models/BuyerStyleProfile';
 import { ThreadConsumption } from '../models/ThreadConsumption';
 import { Material } from '../models/Material';
 import { Manpower } from '../models/Manpower';
@@ -92,7 +93,23 @@ router.get('/thread-requirement/:orderId', requireAuth, async (req, res) => {
     res.status(404).json({ error: 'Order not found' });
     return;
   }
-  const threads = await ThreadConsumption.find({ styleNo: order.styleNo, active: true }).lean();
+  const buyerProfile = order.buyerStyleProfileId
+    ? await BuyerStyleProfile.findOne({ _id: order.buyerStyleProfileId, status: 'Confirmed', active: true }).lean()
+    : await BuyerStyleProfile.findOne({ buyerStyleNo: order.styleNo, status: 'Confirmed', active: true }).lean();
+
+  const threads = buyerProfile?.threadConsumption?.length
+    ? buyerProfile.threadConsumption.map((t: any) => ({
+        styleNo: buyerProfile.buyerStyleNo,
+        operationName: t.operationName || 'Combined',
+        seamStitchType: t.seamStitchType || '-',
+        threadPosition: t.threadType || 'Combined',
+        threadSpec: t.threadSpec,
+        threadColour: t.threadColour,
+        consumptionPerGarmentMetres: t.consumptionValue ?? 0,
+        wastagePct: t.wastagePct ?? 5,
+        usableMetresPerCone: t.usableMetresPerCone ?? 5000,
+      }))
+    : await ThreadConsumption.find({ styleNo: order.styleNo, active: true }).lean();
   if (threads.length === 0) {
     res.json({
       orderNo: order.internalOrderNo,
@@ -278,9 +295,20 @@ router.post(
       }
 
       const cal = await getCalendarConfig(String(order.factoryId));
-      const ob = await OperationBreakdown.findOne({ styleNo: order.styleNo, active: true })
-        .sort({ version: -1 })
-        .lean();
+      // Priority: use confirmed cloned BuyerStyleProfile if attached or matching buyerStyleNo
+      const buyerProfile = order.buyerStyleProfileId
+        ? await BuyerStyleProfile.findOne({ _id: order.buyerStyleProfileId, status: 'Confirmed', active: true }).lean()
+        : await BuyerStyleProfile.findOne({
+            buyerStyleNo: order.styleNo,
+            status: 'Confirmed',
+            active: true,
+          }).lean();
+
+      const ob = buyerProfile
+        ? null
+        : await OperationBreakdown.findOne({ styleNo: order.styleNo, active: true })
+            .sort({ version: -1 })
+            .lean();
       const line = sewingLineId
         ? await SewingLine.findById(sewingLineId).lean()
         : await SewingLine.findOne({ factoryId: order.factoryId, status: 'Active', active: true }).lean();
@@ -288,7 +316,7 @@ router.post(
         ? await CuttingResource.findById(cuttingResourceId).lean()
         : await CuttingResource.findOne({ factoryId: order.factoryId, status: 'Available', active: true }).lean();
 
-      const garmentSmv = ob?.totalSmv;
+      const garmentSmv = buyerProfile ? buyerProfile.totalSmv : ob?.totalSmv;
       const operators = Number(assignedOperators || line?.standardManpower || 0);
       const effDecimal = Number(plannedEfficiencyPct || line?.standardEfficiency || 60) / 100;
 
@@ -388,15 +416,25 @@ router.post(
           materialShortageCount > 0
             ? { status: 'Not Ready', details: materialDetails.join('; '), shortageCount: materialShortageCount }
             : { status: 'Ready', details: 'All required fabrics and materials confirmed' },
-        method: !ob
-          ? { status: 'Not Ready', details: `No approved Operation Breakdown/SMV for style ${order.styleNo}` }
-          : !ob.approved
-            ? { status: 'Pending Approval', details: `Operation Breakdown v${ob.version} awaiting approval` }
-            : { status: 'Ready', details: `Approved OB v${ob.version}, Total SMV ${ob.totalSmv} min` },
+        method: buyerProfile
+          ? {
+              status: 'Ready',
+              details: `Cloned Buyer Profile (${buyerProfile.buyerName} / ${buyerProfile.buyerStyleNo}), Total SMV ${buyerProfile.totalSmv} min (from ref ${buyerProfile.referenceStyleNo})`,
+            }
+          : !ob
+            ? { status: 'Not Ready', details: `No approved Operation Breakdown/SMV for style ${order.styleNo}` }
+            : !ob.approved
+              ? { status: 'Pending Approval', details: `Operation Breakdown v${ob.version} awaiting approval` }
+              : { status: 'Ready', details: `Approved OB v${ob.version}, Total SMV ${ob.totalSmv} min` },
       });
 
-      // 4) Configurable Process Route
-      let route = ob?.processRoute && ob.processRoute.length > 0 ? ob.processRoute : [];
+      // 4) Configurable Process Route (prefer cloned BuyerStyleProfile route if confirmed)
+      let route =
+        buyerProfile?.processRoute && buyerProfile.processRoute.length > 0
+          ? buyerProfile.processRoute
+          : ob?.processRoute && ob.processRoute.length > 0
+            ? ob.processRoute
+            : [];
       if (route.length === 0) {
         const procs = await Process.find({ active: true }).sort({ defaultSequence: 1 }).lean();
         route = procs.map((p) => ({
@@ -522,9 +560,11 @@ router.post(
           material: materialShortageCount > 0
             ? { status: 'Not Ready', details: materialDetails.join('; '), shortageCount: materialShortageCount }
             : { status: 'Ready', details: 'Materials confirmed' },
-          method: ob
-            ? { status: ob.approved ? 'Ready' : 'Pending Approval', details: `OB v${ob.version}, Total SMV ${ob.totalSmv} min` }
-            : { status: 'Not Ready', details: `Missing Operation Breakdown for ${order.styleNo}` },
+          method: buyerProfile
+            ? { status: 'Ready', details: `Confirmed Buyer Profile (${buyerProfile.buyerStyleNo}), SMV ${buyerProfile.totalSmv} min` }
+            : ob
+              ? { status: ob.approved ? 'Ready' : 'Pending Approval', details: `OB v${ob.version}, Total SMV ${ob.totalSmv} min` }
+              : { status: 'Not Ready', details: `Missing Operation Breakdown for ${order.styleNo}` },
           reasons: readiness.reasons,
         },
         deliveryForecast: {

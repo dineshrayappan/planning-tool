@@ -15,6 +15,7 @@ import {
   LogoutOutlined,
   UserOutlined,
   CheckSquareOutlined,
+  CopyOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -36,6 +37,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const menuItems = [
     { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
     { key: '/orders', icon: <ShoppingOutlined />, label: 'Orders' },
+    { key: '/reference-styles', icon: <CopyOutlined />, label: 'Style Clone' },
     { key: '/masters', icon: <DatabaseOutlined />, label: 'Masters' },
     { key: '/readiness', icon: <SafetyCertificateOutlined />, label: '4M Check' },
     { key: '/cutting', icon: <ScissorOutlined />, label: 'Cutting' },

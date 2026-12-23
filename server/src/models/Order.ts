@@ -8,6 +8,10 @@ export interface IOrder extends Document {
   styleNo: string;
   styleDescription: string;
   productCategory: string;
+  complexity?: 'Basic' | 'Medium' | 'Hard';
+  buyerStyleProfileId?: mongoose.Types.ObjectId;
+  referenceStyleId?: mongoose.Types.ObjectId;
+  referenceStyleNo?: string;
   totalQuantity: number;
   colourSizeMatrix: Array<{
     colour: string;
@@ -47,6 +51,10 @@ const OrderSchema = new Schema<IOrder>(
     styleNo: { type: String, required: true, trim: true },
     styleDescription: { type: String, required: true, trim: true },
     productCategory: { type: String, required: true, trim: true },
+    complexity: { type: String, enum: ['Basic', 'Medium', 'Hard'] },
+    buyerStyleProfileId: { type: Schema.Types.ObjectId, ref: 'BuyerStyleProfile' },
+    referenceStyleId: { type: Schema.Types.ObjectId, ref: 'OperationBreakdown' },
+    referenceStyleNo: { type: String, trim: true },
     totalQuantity: { type: Number, required: true, min: 1 },
     colourSizeMatrix: [
       {

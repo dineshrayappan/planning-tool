@@ -15,6 +15,7 @@ import { HeatmapPage } from './pages/HeatmapPage';
 import { ActualsPage } from './pages/ActualsPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ReportsPage } from './pages/ReportsPage';
+import { ReferenceStylePage } from './pages/ReferenceStylePage';
 
 const Protected: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token } = useAuth();
@@ -28,6 +29,7 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/" element={<Protected><DashboardPage /></Protected>} />
       <Route path="/orders" element={<Protected><OrdersPage /></Protected>} />
+      <Route path="/reference-styles" element={<Protected><ReferenceStylePage /></Protected>} />
       <Route path="/masters" element={<Protected><MastersPage /></Protected>} />
       <Route path="/readiness" element={<Protected><ReadinessPage /></Protected>} />
       <Route path="/cutting" element={<Protected><CuttingPage /></Protected>} />
