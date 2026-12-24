@@ -15,6 +15,7 @@ import actualRoutes from './routes/actuals';
 import reportRoutes from './routes/reports';
 import referenceStyleRoutes from './routes/referenceStyles';
 import uploadedMasterRoutes from './routes/uploadedMasters';
+import planningManagementRoutes from './routes/planningManagement';
 
 const app = express();
 
@@ -83,6 +84,7 @@ app.use('/api/actuals', actualRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/reference-styles', referenceStyleRoutes);
 app.use('/api/uploaded-masters', uploadedMasterRoutes);
+app.use('/api/planning-management', planningManagementRoutes);
 
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', err);

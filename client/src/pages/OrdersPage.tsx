@@ -247,8 +247,11 @@ export const OrdersPage: React.FC = () => {
             <Form.Item label="Style Description" name="styleDescription" rules={[{ required: true }]} style={{ width: 240 }}>
               <Input placeholder="Men Cotton Pique Polo" />
             </Form.Item>
-            <Form.Item label="Category" name="productCategory" initialValue="Knits" style={{ width: 140 }}>
-              <Select options={[{ value: 'Knits' }, { value: 'Woven' }, { value: 'Fleece' }, { value: 'Kidswear' }]} />
+            <Form.Item label="Category" name="productCategory" initialValue="Men" style={{ width: 140 }}>
+              <Select options={[{ value: 'Kids' }, { value: 'Women' }, { value: 'Men' }, { value: 'Babies' }, { value: 'Knits' }, { value: 'Woven' }]} />
+            </Form.Item>
+            <Form.Item label="Complexity" name="complexity" initialValue="Basic" style={{ width: 120 }}>
+              <Select options={[{ value: 'Basic' }, { value: 'Medium' }, { value: 'Hard' }]} />
             </Form.Item>
           </Space>
           <Space style={{ width: '100%' }} size={16}>
