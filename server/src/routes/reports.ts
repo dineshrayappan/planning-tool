@@ -6,6 +6,7 @@ import { PlanVersion } from '../models/PlanVersion';
 import { ActualProduction } from '../models/ActualProduction';
 import { SewingLine } from '../models/SewingLine';
 import { Manpower } from '../models/Manpower';
+import { Material } from '../models/Material';
 import { requireAuth } from '../middleware/auth';
 
 const router = Router();
@@ -105,6 +106,52 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     };
   });
 
+  // Connection #6: Dashboard Live Action Needed Today Feed
+  const materials = await Material.find({ active: { $ne: false } }).lean();
+  const matByCode = new Map<string, any>();
+  for (const m of materials) matByCode.set(String(m.materialCode).toUpperCase(), m);
+
+  const actionFeed: Array<{ type: string; severity: 'error' | 'warning'; title: string; detail: string; route: string }> = [];
+  for (const p of plans) {
+    if (p.deliveryForecast?.deliveryStatus === 'Not feasible' || p.deliveryForecast?.deliveryStatus === 'At risk') {
+      actionFeed.push({
+        type: 'Delivery Risk',
+        severity: p.deliveryForecast.deliveryStatus === 'Not feasible' ? 'error' : 'warning',
+        title: `${p.planId} — ${p.deliveryForecast.deliveryStatus}`,
+        detail: `Buffer: ${p.deliveryForecast.bufferWorkingDays ?? 0}d · Ship: ${p.deliveryForecast.requiredShipmentDate || '—'}`,
+        route: '/production',
+      });
+    }
+  }
+  for (const o of orders) {
+    for (const ref of (o as any).materialRefs || []) {
+      const m = matByCode.get(String(ref.materialCode || '').toUpperCase());
+      if (!m) continue;
+      const req = (Number(ref.requiredQty) || 0) * (1 + (Number(ref.allowancePct) || 5) / 100);
+      const avail = Math.max(0, (Number(m.usableStock) || 0) + (Number(m.incomingQty) || 0) - (Number(m.allocatedStock) || 0) - (Number(m.blockedStock) || 0));
+      if (avail < req) {
+        actionFeed.push({
+          type: 'Fabric Shortage',
+          severity: 'error',
+          title: `${o.internalOrderNo} — ${ref.materialName}`,
+          detail: `Short by ${Math.round(req - avail)} ${ref.uom}`,
+          route: '/readiness',
+        });
+      }
+    }
+  }
+  for (const a of actuals) {
+    if (a.dailyVariance < 0) {
+      actionFeed.push({
+        type: 'Shortfall',
+        severity: 'warning',
+        title: `${a.processType} behind target (${a.date})`,
+        detail: `${a.actualQty} / ${a.plannedQty} pcs (${a.dailyVariance} pcs)`,
+        route: '/production',
+      });
+    }
+  }
+
   res.json({
     orders: {
       total: orders.length,
@@ -130,6 +177,7 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     },
     delayedMilestones: delayedMilestones.slice(0, 8),
     productionTrend,
+    actionFeed: actionFeed.slice(0, 12),
   });
 });
 

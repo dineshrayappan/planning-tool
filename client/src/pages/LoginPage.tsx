@@ -44,18 +44,26 @@ export const LoginPage: React.FC = () => {
     >
       <Card style={{ width: '100%', maxWidth: 420, borderRadius: 14, border: '1px solid #E2E8F0', boxShadow: '0 2px 12px rgba(15,23,42,0.03)' }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <img
-            src="/logo.jpg"
-            alt="நூலர்ழி Logo"
+          <div
             style={{
-              width: '100%',
-              maxWidth: 260,
-              height: 'auto',
-              objectFit: 'contain',
-              display: 'block',
-              margin: '0 auto 10px',
+              width: 48,
+              height: 48,
+              borderRadius: 12,
+              background: '#3B82F6',
+              color: '#fff',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 20,
+              fontWeight: 700,
+              marginBottom: 12,
             }}
-          />
+          >
+            SP
+          </div>
+          <Typography.Title level={3} style={{ margin: 0 }}>
+            Smart Production Planning Tool
+          </Typography.Title>
           <Typography.Text type="secondary">
             Garment Manufacturing PPC System — Sign in to continue
           </Typography.Text>

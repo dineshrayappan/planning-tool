@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Row, Col, Card, Statistic, Table, Typography, Button, Empty, Spin, Space, Progress, message, Popconfirm } from 'antd';
+import { Row, Col, Card, Statistic, Table, Typography, Button, Empty, Spin, Space, Progress, Tag, message, Popconfirm } from 'antd';
 import {
   ShoppingOutlined,
   CheckCircleOutlined,
@@ -190,6 +190,47 @@ export const DashboardPage: React.FC = () => {
           </Card>
         </Col>
       </Row>
+
+      {/* Connection #6: Live Action Needed Today Risk Feed */}
+      {(data?.actionFeed || []).length > 0 && (
+        <Card
+          title={
+            <Space>
+              <WarningOutlined style={{ color: '#E11D48' }} />
+              <span>Action Needed Today</span>
+              <Tag color="error" style={{ borderRadius: 999, margin: 0 }}>{data.actionFeed.length}</Tag>
+            </Space>
+          }
+          className="stat-card"
+          style={{ marginTop: 16 }}
+          bodyStyle={{ padding: '12px 18px' }}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+            {data.actionFeed.map((item: any, idx: number) => (
+              <div
+                key={idx}
+                onClick={() => navigate(item.route || '/production')}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  cursor: 'pointer',
+                  border: item.severity === 'error' ? '1px solid #FECDD3' : '1px solid #FDE68A',
+                  background: item.severity === 'error' ? '#FFF1F2' : '#FFFBEB',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <Tag color={item.severity === 'error' ? 'error' : 'warning'} style={{ margin: 0, fontSize: 10.5 }}>
+                    {item.type}
+                  </Tag>
+                  <span style={{ fontSize: 11, color: '#64748B' }}>Open →</span>
+                </div>
+                <div style={{ fontWeight: 600, fontSize: 13, color: '#0F172A' }}>{item.title}</div>
+                <div style={{ fontSize: 12, color: '#475569' }}>{item.detail}</div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <Card title="Sewing Line Summary & Utilisation" className="stat-card" style={{ marginTop: 16 }}>
         <Table

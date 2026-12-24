@@ -723,4 +723,506 @@ router.post(
   }
 );
 
+// Production Board API: automatically reflects Sewing Plans created in Planning Management
+// (and falls back to PlanVersion sewing plans), with automatic shortfall extension calculation!
+router.get('/production-board', requireAuth, async (req, res) => {
+  try {
+    const { factoryId } = req.query;
+    const lineFilter: Record<string, any> = { active: { $ne: false } };
+    const orderFilter: Record<string, any> = { active: { $ne: false } };
+    if (factoryId) {
+      lineFilter.factoryId = new mongoose.Types.ObjectId(String(factoryId));
+      orderFilter.factoryId = new mongoose.Types.ObjectId(String(factoryId));
+    }
+
+    const [lines, orders, profiles, planVersions, calendars, materialsAll] = await Promise.all([
+      getDb().collection('sewinglines').find(lineFilter).sort({ lineCode: 1 }).toArray(),
+      Order.find(orderFilter).sort({ shipmentDate: 1, createdAt: -1 }).lean(),
+      OrderPlanningProfile.find({}).lean(),
+      PlanVersion.find({ status: { $ne: 'Superseded' } }).sort({ planId: 1, versionNumber: -1 }).lean(),
+      getDb().collection('factorycalendars').find({ active: { $ne: false } }).toArray(),
+      getDb().collection('materials').find({ active: { $ne: false } }).toArray(),
+    ]);
+
+    const matMap = new Map<string, any>();
+    for (const m of materialsAll) matMap.set(String(m.materialCode).toUpperCase(), m);
+
+    const checkOrderMaterial = (order: any) => {
+      const shortages: string[] = [];
+      for (const ref of order.materialRefs || []) {
+        const m = matMap.get(String(ref.materialCode || '').toUpperCase());
+        const reqQty = (Number(ref.requiredQty) || 0) * (1 + (Number(ref.allowancePct) || 5) / 100);
+        const avail = m ? Math.max(0, (Number(m.usableStock) || 0) + (Number(m.incomingQty) || 0) - (Number(m.allocatedStock) || 0) - (Number(m.blockedStock) || 0)) : 0;
+        if (m && avail < reqQty) {
+          shortages.push(`${ref.materialName}: short ${Math.round(reqQty - avail)} ${ref.uom}`);
+        }
+      }
+      return {
+        materialStatus: shortages.length > 0 ? 'Shortage' : 'Ready',
+        materialShortageNote: shortages.join('; '),
+      };
+    };
+
+    const holidaySet = new Set<string>();
+    for (const cal of calendars) {
+      for (const h of cal.holidays || []) {
+        if (h?.date) holidaySet.add(String(h.date).slice(0, 10));
+      }
+    }
+
+    const isOffDay = (iso: string) => {
+      const dt = new Date(`${iso}T00:00:00Z`);
+      return dt.getUTCDay() === 0 || holidaySet.has(iso);
+    };
+
+    const addWorkDays = (startIso: string, count: number): string => {
+      let cur = new Date(`${startIso}T00:00:00Z`);
+      while (isOffDay(cur.toISOString().slice(0, 10))) {
+        cur.setUTCDate(cur.getUTCDate() + 1);
+      }
+      let added = 1;
+      while (added < count) {
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        if (!isOffDay(cur.toISOString().slice(0, 10))) added++;
+      }
+      return cur.toISOString().slice(0, 10);
+    };
+
+    const workingDiff = (fromIso: string, toIso: string): number => {
+      if (!fromIso || !toIso) return 0;
+      const from = new Date(`${fromIso}T00:00:00Z`);
+      const to = new Date(`${toIso}T00:00:00Z`);
+      if (from.getTime() === to.getTime()) return 0;
+      const step = to > from ? 1 : -1;
+      let count = 0;
+      const cur = new Date(from.getTime());
+      let guard = 0;
+      while (cur.toISOString().slice(0, 10) !== to.toISOString().slice(0, 10) && guard < 400) {
+        cur.setUTCDate(cur.getUTCDate() + step);
+        if (!isOffDay(cur.toISOString().slice(0, 10))) count += step;
+        guard++;
+      }
+      return count;
+    };
+
+    const profileMap = new Map<string, any>();
+    for (const p of profiles) profileMap.set(String(p.orderId), p);
+
+    // Fallback map from latest PlanVersion per order
+    const planMap = new Map<string, any>();
+    for (const pv of planVersions) {
+      const k = String(pv.orderId);
+      if (!planMap.has(k)) planMap.set(k, pv);
+    }
+
+    const dockOrders: any[] = [];
+    const scheduledBars: any[] = [];
+
+    for (const order of orders) {
+      const profile = profileMap.get(String(order._id));
+      const pv = planMap.get(String(order._id));
+      const matCheck = checkOrderMaterial(order);
+      const requiredMachineTypes = Array.from(
+        new Set(
+          (profile?.operations?.length ? profile.operations : profile?.smvRows || [])
+            .map((r: any) => String(r.machineName || r.machine || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const cuttingStartDate = profile?.cuttingPlan?.cuttingStartDate || pv?.cuttingPlan?.startDate || '';
+      const cuttingEndDate = profile?.cuttingPlan?.cuttingEndDate || pv?.cuttingPlan?.endDate || '';
+
+      // Prefer Planning Management sewingPlan; if missing, reflect saved PlanVersion sewingPlan
+      const hasProfileSew = Boolean(profile?.sewingPlan?.sewingLineId && profile?.sewingPlan?.plannedStartDate);
+      const hasProfileUnscheduled = profile && profile.sewingPlan === null;
+      const sp = hasProfileSew
+        ? profile.sewingPlan
+        : !hasProfileUnscheduled && pv?.sewingPlan?.lineId && pv?.sewingPlan?.startDate
+          ? {
+              sewingLineId: String(pv.sewingPlan.lineId),
+              sewingLineName: pv.sewingPlan.lineName,
+              plannedStartDate: pv.sewingPlan.startDate,
+              plannedEndDate: pv.sewingPlan.endDate,
+              dailyCapacity: pv.sewingPlan.dailyCapacityPcs,
+              assignedOperators: pv.snapshot?.assignedOperators,
+              schedule: (pv.sewingPlan.dailyTargets || []).map((t: any) => ({
+                date: t.date,
+                targetQty: t.targetQty,
+                actualQty: 0,
+              })),
+            }
+          : null;
+
+      if (sp && sp.sewingLineId && sp.plannedStartDate) {
+        const cap = Number(sp.dailyCapacity) > 0 ? Number(sp.dailyCapacity) : 600;
+        const primaryQty = Number(sp.primaryQty) > 0 ? Number(sp.primaryQty) : (order.totalQuantity || 1);
+        const baseDurationDays = Math.max(1, Math.ceil(primaryQty / cap));
+        const baseEndDate = sp.plannedEndDate || addWorkDays(sp.plannedStartDate, baseDurationDays);
+
+        // Compute shortfall from days where actualQty > 0 && actualQty < targetQty
+        let shortfallQty = 0;
+        for (const row of sp.schedule || []) {
+          const tgt = Number(row.targetQty) || 0;
+          const act = Number(row.actualQty) || 0;
+          if (act > 0 && act < tgt) {
+            shortfallQty += tgt - act;
+          }
+        }
+        const extendedDays = shortfallQty > 0 ? Math.ceil(shortfallQty / cap) : 0;
+        const totalDurationDays = baseDurationDays + extendedDays;
+        const effectiveEndDate =
+          extendedDays > 0 ? addWorkDays(baseEndDate, extendedDays + 1) : baseEndDate;
+
+        const delDate = order.shipmentDate || order.requiredDeliveryDate;
+        const bufferDays = workingDiff(effectiveEndDate, delDate);
+        const status = bufferDays < 0 ? 'delayed' : bufferDays <= 2 ? 'tight' : 'on-time';
+
+        const hasSplits = Array.isArray(sp.splitAllocations) && sp.splitAllocations.length > 0;
+
+        scheduledBars.push({
+          barKey: `${order._id}::primary`,
+          orderId: String(order._id),
+          internalOrderNo: order.internalOrderNo,
+          buyerName: order.buyerName,
+          styleNo: order.styleNo,
+          styleDescription: order.styleDescription,
+          totalQuantity: primaryQty,
+          fullOrderQuantity: order.totalQuantity,
+          isSplit: hasSplits,
+          splitLabel: hasSplits ? 'P1' : undefined,
+          deliveryDate: delDate,
+          sewingLineId: String(sp.sewingLineId),
+          sewingLineName: sp.sewingLineName || '',
+          startDate: sp.plannedStartDate,
+          baseEndDate,
+          endDate: effectiveEndDate,
+          durationDays: totalDurationDays,
+          extendedDays,
+          shortfallQty,
+          dailyCapacity: cap,
+          assignedOperators: Number(sp.assignedOperators) || 25,
+          totalSmv: profile?.totalSmv || pv?.snapshot?.garmentSmv || 12,
+          bufferDays,
+          status,
+          ...matCheck,
+          requiredMachineTypes,
+          cuttingStartDate,
+          cuttingEndDate,
+        });
+
+        // Emit parallel split bars on other lines (e.g. Line 5)!
+        if (hasSplits) {
+          sp.splitAllocations.forEach((sa: any, sIdx: number) => {
+            const saCap = Number(sa.dailyCapacity) > 0 ? Number(sa.dailyCapacity) : 600;
+            const saDur = Math.max(1, Math.ceil((Number(sa.qty) || 1) / saCap));
+            const saEnd = sa.endDate || addWorkDays(sa.startDate, saDur);
+            const saBuf = workingDiff(saEnd, delDate);
+            const saStatus = saBuf < 0 ? 'delayed' : saBuf <= 2 ? 'tight' : 'on-time';
+            scheduledBars.push({
+              barKey: `${order._id}::split-${sa.splitId || sIdx}`,
+              splitId: sa.splitId,
+              orderId: String(order._id),
+              internalOrderNo: order.internalOrderNo,
+              buyerName: order.buyerName,
+              styleNo: order.styleNo,
+              styleDescription: order.styleDescription,
+              totalQuantity: Number(sa.qty) || 0,
+              fullOrderQuantity: order.totalQuantity,
+              isSplit: true,
+              splitLabel: `S${sIdx + 2}`,
+              deliveryDate: delDate,
+              sewingLineId: String(sa.sewingLineId),
+              sewingLineName: sa.sewingLineName || '',
+              startDate: sa.startDate,
+              baseEndDate: saEnd,
+              endDate: saEnd,
+              durationDays: saDur,
+              extendedDays: 0,
+              shortfallQty: 0,
+              dailyCapacity: saCap,
+              assignedOperators: Number(sa.assignedOperators) || 25,
+              totalSmv: profile?.totalSmv || pv?.snapshot?.garmentSmv || 12,
+              bufferDays: saBuf,
+              status: saStatus,
+            });
+          });
+        }
+      } else {
+        dockOrders.push({
+          orderId: String(order._id),
+          internalOrderNo: order.internalOrderNo,
+          buyerName: order.buyerName,
+          styleNo: order.styleNo,
+          styleDescription: order.styleDescription,
+          totalQuantity: order.totalQuantity,
+          deliveryDate: order.shipmentDate || order.requiredDeliveryDate,
+          orderDate: order.orderDate,
+          totalSmv: profile?.totalSmv || pv?.snapshot?.garmentSmv || 12,
+          defaultCapacity: 600,
+          ...matCheck,
+          requiredMachineTypes,
+          cuttingStartDate,
+          cuttingEndDate,
+        });
+      }
+    }
+
+    res.json({
+      lines: lines.map((l: any, idx: number) => ({
+        _id: String(l._id),
+        shortCode: `L${idx + 1}`,
+        lineCode: l.lineCode,
+        name: l.name,
+        standardManpower: Number(l.standardManpower) || 25,
+        standardEfficiency: Number(l.standardEfficiency) || 60,
+        dailyCapacity: Number(l.dailyCapacity) || 720,
+        machineConfig: l.machineConfig || [],
+        specialAttachments: l.specialAttachments || [],
+        status: l.status,
+      })),
+      holidays: Array.from(holidaySet),
+      dockOrders,
+      scheduledBars,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Schedule, Move (Drag & Drop), Edit, or Unschedule an order on the Production Gantt Board
+router.post(
+  '/production-board/schedule',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const {
+        orderId,
+        sewingLineId,
+        startDate,
+        dailyCapacity,
+        assignedOperators,
+        unschedule = false,
+      } = req.body;
+
+      const order = await Order.findById(orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      if (unschedule) {
+        await OrderPlanningProfile.findOneAndUpdate(
+          { orderId: order._id },
+          { $set: { sewingPlan: null, savedAt: new Date(), savedBy: req.user!.name } }
+        );
+        await logAudit({
+          req,
+          action: 'UNSCHEDULE_PRODUCTION',
+          entityType: 'OrderPlanningProfile',
+          entityId: String(order._id),
+          summary: `Unscheduled ${order.internalOrderNo} back to Upcoming Styles Dock`,
+        });
+        res.json({ ok: true, unscheduled: true });
+        return;
+      }
+
+      const line = await getDb()
+        .collection('sewinglines')
+        .findOne({ _id: new mongoose.Types.ObjectId(String(sewingLineId)) });
+      if (!line) {
+        res.status(404).json({ error: 'Sewing line not found' });
+        return;
+      }
+
+      const cap = Math.max(1, Number(dailyCapacity) || Number(line.dailyCapacity) || 600);
+      const ops = Math.max(1, Number(assignedOperators) || Number(line.standardManpower) || 25);
+      const durationDays = Math.max(1, Math.ceil(order.totalQuantity / cap));
+
+      // Compute working end date (skipping Sundays)
+      let cur = new Date(`${startDate}T00:00:00Z`);
+      if (cur.getUTCDay() === 0) cur.setUTCDate(cur.getUTCDate() + 1);
+      const cleanStart = cur.toISOString().slice(0, 10);
+      const scheduleRows: Array<{ date: string; targetQty: number; actualQty: number; balance: number }> = [];
+      let remaining = order.totalQuantity;
+      while (remaining > 0 && scheduleRows.length < 180) {
+        const dStr = cur.toISOString().slice(0, 10);
+        if (cur.getUTCDay() !== 0) {
+          const target = Math.min(remaining, cap);
+          scheduleRows.push({ date: dStr, targetQty: target, actualQty: 0, balance: target });
+          remaining -= target;
+        }
+        cur.setUTCDate(cur.getUTCDate() + 1);
+      }
+      const cleanEnd = scheduleRows[scheduleRows.length - 1]?.date || cleanStart;
+
+      const sewingPlan = {
+        sewingFloor: `Floor ${line.floor || 1}`,
+        sewingLineId: String(line._id),
+        sewingLineName: line.name,
+        plannedStartDate: cleanStart,
+        plannedEndDate: cleanEnd,
+        shift: line.shift || 'General Shift',
+        workingDays: durationDays,
+        shiftMinutes: 480,
+        efficiencyPct: Number(line.standardEfficiency) || 60,
+        assignedOperators: ops,
+        dailyCapacity: cap,
+        estimatedDays: durationDays,
+        requiredManpower: ops,
+        availableManpower: ops,
+        manpowerShortage: 0,
+        schedule: scheduleRows,
+        savedAt: new Date(),
+        savedBy: req.user!.name,
+      };
+
+      await OrderPlanningProfile.findOneAndUpdate(
+        { orderId: order._id },
+        {
+          $set: {
+            sewingPlan,
+            internalOrderNo: order.internalOrderNo,
+            buyerName: order.buyerName,
+            buyerPoNo: order.buyerPoNo,
+            styleNo: order.styleNo,
+            styleName: order.styleDescription,
+            productCategory: order.productCategory || 'Men',
+            complexity: order.complexity || 'Basic',
+            totalQuantity: order.totalQuantity,
+            shipmentDate: order.shipmentDate,
+            savedBy: req.user!.name,
+            savedAt: new Date(),
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      await logAudit({
+        req,
+        action: 'SCHEDULE_PRODUCTION',
+        entityType: 'OrderPlanningProfile',
+        entityId: String(order._id),
+        summary: `Scheduled ${order.internalOrderNo} on ${line.name} (${cleanStart} → ${cleanEnd}, ${cap} pcs/day)`,
+      });
+
+      // Connection #5: 2-Way Sync Production Board -> T&A Calendar (PlanVersion)
+      const latestPv = await PlanVersion.findOne({ planId: `PLAN-${order.internalOrderNo}` }).sort({ versionNumber: -1 });
+      if (latestPv && latestPv.status !== 'Locked') {
+        const isDelayed = Boolean(order.shipmentDate && cleanEnd > order.shipmentDate);
+        if (Array.isArray(latestPv.taMilestones)) {
+          latestPv.taMilestones = latestPv.taMilestones.map((m: any) =>
+            String(m.milestone || '').toLowerCase().includes('sew')
+              ? { ...m, owner: line.name, plannedDate: cleanEnd, status: isDelayed ? 'Delayed' : m.status }
+              : m
+          );
+          latestPv.markModified('taMilestones');
+        }
+        latestPv.sewingPlan = {
+          ...(latestPv.sewingPlan || {}),
+          lineId: String(line._id),
+          lineName: line.name,
+          dailyCapacityPcs: cap,
+          startDate: cleanStart,
+          endDate: cleanEnd,
+          requiredDays: durationDays,
+        };
+        latestPv.markModified('sewingPlan');
+        await latestPv.save();
+      }
+
+      res.json({ ok: true, sewingPlan });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
+// Split Remaining Balance Qty onto another Sewing Line (e.g. Line 1 -> Line 5 parallel run!)
+router.post(
+  '/production-board/split',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const { orderId, keepQty, moveQty, targetLineId, targetStartDate } = req.body;
+      const order = await Order.findById(orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+      const profile = await OrderPlanningProfile.findOne({ orderId: order._id });
+      if (!profile || !profile.sewingPlan) {
+        res.status(404).json({ error: 'Order must be scheduled on a primary line before splitting.' });
+        return;
+      }
+
+      const targetLine = await getDb()
+        .collection('sewinglines')
+        .findOne({ _id: new mongoose.Types.ObjectId(String(targetLineId)) });
+      if (!targetLine) {
+        res.status(404).json({ error: 'Target sewing line not found' });
+        return;
+      }
+
+      const kQty = Math.max(1, Number(keepQty) || 0);
+      const mQty = Math.max(1, Number(moveQty) || 0);
+
+      // Helper to advance working days skipping Sundays
+      const computeEnd = (startIso: string, qty: number, cap: number) => {
+        const cur = new Date(`${startIso}T00:00:00Z`);
+        if (cur.getUTCDay() === 0) cur.setUTCDate(cur.getUTCDate() + 1);
+        const startClean = cur.toISOString().slice(0, 10);
+        const days = Math.max(1, Math.ceil(qty / Math.max(1, cap)));
+        let added = 1;
+        while (added < days) {
+          cur.setUTCDate(cur.getUTCDate() + 1);
+          if (cur.getUTCDay() !== 0) added++;
+        }
+        return { startClean, endClean: cur.toISOString().slice(0, 10), days };
+      };
+
+      const pCap = Number(profile.sewingPlan.dailyCapacity) || 600;
+      const pSpan = computeEnd(profile.sewingPlan.plannedStartDate || order.orderDate, kQty, pCap);
+
+      const tCap = Number(targetLine.dailyCapacity) || 600;
+      const tSpan = computeEnd(targetStartDate || pSpan.startClean, mQty, tCap);
+
+      const existingSplits = Array.isArray(profile.sewingPlan.splitAllocations)
+        ? [...profile.sewingPlan.splitAllocations]
+        : [];
+      existingSplits.push({
+        splitId: `SPL-${Date.now()}`,
+        sewingLineId: String(targetLine._id),
+        sewingLineName: targetLine.name,
+        qty: mQty,
+        startDate: tSpan.startClean,
+        endDate: tSpan.endClean,
+        dailyCapacity: tCap,
+        assignedOperators: Number(targetLine.standardManpower) || 25,
+        durationDays: tSpan.days,
+      });
+
+      profile.sewingPlan.primaryQty = kQty;
+      profile.sewingPlan.plannedEndDate = pSpan.endClean;
+      profile.sewingPlan.workingDays = pSpan.days;
+      profile.sewingPlan.splitAllocations = existingSplits;
+      profile.markModified('sewingPlan');
+      await profile.save();
+
+      await logAudit({
+        req,
+        action: 'SPLIT_ORDER_PRODUCTION',
+        entityType: 'OrderPlanningProfile',
+        entityId: String(profile._id),
+        summary: `Split ${order.internalOrderNo}: kept ${kQty} pcs on ${profile.sewingPlan.sewingLineName}, moved ${mQty} pcs to ${targetLine.name} (${tSpan.startClean} → ${tSpan.endClean})`,
+      });
+
+      res.json({ ok: true, profile });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
 export default router;

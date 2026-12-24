@@ -97,6 +97,18 @@ export interface IOrderPlanningProfile extends Document {
       actualQty: number;
       balance: number;
     }>;
+    primaryQty?: number;
+    splitAllocations?: Array<{
+      splitId: string;
+      sewingLineId: string;
+      sewingLineName: string;
+      qty: number;
+      startDate: string;
+      endDate: string;
+      dailyCapacity: number;
+      assignedOperators: number;
+      durationDays: number;
+    }>;
     savedAt?: Date;
     savedBy?: string;
   };

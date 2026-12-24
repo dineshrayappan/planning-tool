@@ -15,8 +15,8 @@ import {
   LogoutOutlined,
   UserOutlined,
   CheckSquareOutlined,
-  CopyOutlined,
   SolutionOutlined,
+  ScheduleOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -39,7 +39,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
     { key: '/orders', icon: <ShoppingOutlined />, label: 'Orders' },
     { key: '/planning-management', icon: <SolutionOutlined />, label: 'Planning Mgmt' },
-    { key: '/reference-styles', icon: <CopyOutlined />, label: 'Style Clone' },
+    { key: '/production', icon: <ScheduleOutlined />, label: 'Production' },
     { key: '/masters', icon: <DatabaseOutlined />, label: 'Masters' },
     { key: '/readiness', icon: <SafetyCertificateOutlined />, label: '4M Check' },
     { key: '/cutting', icon: <ScissorOutlined />, label: 'Cutting' },
@@ -71,26 +71,49 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         <div
           onClick={() => navigate('/')}
           style={{
-            padding: '12px 14px',
+            padding: '18px 16px',
             borderBottom: '1px solid #EDF2F7',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
+            gap: 12,
             cursor: 'pointer',
-            background: '#FFFFFF',
           }}
         >
-          <img
-            src="/logo.jpg"
-            alt="நூலர்ழி Logo"
+          <div
             style={{
-              width: '100%',
-              maxWidth: 184,
-              height: 46,
-              objectFit: 'contain',
-              display: 'block',
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              background: '#3B82F6',
+              color: '#FFFFFF',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontWeight: 600,
+              fontSize: 14,
+              flexShrink: 0,
+              letterSpacing: '0.02em',
             }}
-          />
+          >
+            SP
+          </div>
+          <div style={{ lineHeight: 1.2, overflow: 'hidden' }}>
+            <Typography.Text
+              strong
+              style={{
+                fontSize: 14,
+                color: '#0F172A',
+                display: 'block',
+                whiteSpace: 'nowrap',
+                letterSpacing: '-0.01em',
+              }}
+            >
+              Smart Planning
+            </Typography.Text>
+            <Typography.Text style={{ fontSize: 12, color: '#64748B', whiteSpace: 'nowrap' }}>
+              Garment PPC Tool
+            </Typography.Text>
+          </div>
         </div>
 
         <Menu

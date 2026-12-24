@@ -4,6 +4,7 @@ import multer from 'multer';
 import { ActualProduction } from '../models/ActualProduction';
 import { Order } from '../models/Order';
 import { SewingLine } from '../models/SewingLine';
+import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
 import { calcVariance } from '../engine';
 import { requireAuth } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
@@ -79,6 +80,55 @@ router.post('/', requireAuth, async (req, res) => {
       entityId: String(created._id),
       summary: `Entered ${processType} actual for ${order.internalOrderNo} on ${date}: ${actualQty}/${plannedQty}`,
     });
+
+    // Connection #1: Live auto-sync actuals -> OrderPlanningProfile (Sewing / Cutting schedule!)
+    try {
+      const profile = await OrderPlanningProfile.findOne({ orderId: order._id });
+      if (profile) {
+        if (processType === 'Sewing' && profile.sewingPlan && Array.isArray(profile.sewingPlan.schedule)) {
+          const idx = profile.sewingPlan.schedule.findIndex((r: any) => r.date === date);
+          if (idx >= 0) {
+            profile.sewingPlan.schedule[idx].actualQty = Number(actualQty);
+            profile.sewingPlan.schedule[idx].balance = Math.max(
+              0,
+              (Number(profile.sewingPlan.schedule[idx].targetQty) || 0) - Number(actualQty)
+            );
+          } else {
+            profile.sewingPlan.schedule.push({
+              date,
+              targetQty: Number(plannedQty),
+              actualQty: Number(actualQty),
+              balance: Math.max(0, Number(plannedQty) - Number(actualQty)),
+            });
+          }
+          profile.markModified('sewingPlan');
+          await profile.save();
+        } else if (processType === 'Cutting' && profile.cuttingPlan && Array.isArray(profile.cuttingPlan.schedule)) {
+          const idx = profile.cuttingPlan.schedule.findIndex((r: any) => r.date === date);
+          if (idx >= 0) {
+            profile.cuttingPlan.schedule[idx].actualQty = Number(actualQty);
+            profile.cuttingPlan.schedule[idx].balance = Math.max(
+              0,
+              (Number(profile.cuttingPlan.schedule[idx].plannedQty) || 0) - Number(actualQty)
+            );
+          } else {
+            profile.cuttingPlan.schedule.push({
+              date,
+              plannedQty: Number(plannedQty),
+              actualQty: Number(actualQty),
+              balance: Math.max(0, Number(plannedQty) - Number(actualQty)),
+            });
+          }
+          const totalActual = profile.cuttingPlan.schedule.reduce((s: number, r: any) => s + (Number(r.actualQty) || 0), 0);
+          profile.cuttingPlan.totalActualQty = totalActual;
+          profile.cuttingPlan.pendingQty = Math.max(0, order.totalQuantity - totalActual);
+          profile.markModified('cuttingPlan');
+          await profile.save();
+        }
+      }
+    } catch (syncErr) {
+      console.error('Actuals -> PlanningProfile sync warning:', syncErr);
+    }
 
     res.status(201).json(created);
   } catch (err: any) {
