@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import ExcelJS from 'exceljs';
 import multer from 'multer';
+import mongoose from 'mongoose';
 import { Order } from '../models/Order';
+import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
 import { Factory } from '../models/Factory';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
 
 const router = Router();
@@ -11,17 +13,21 @@ const upload = multer({ storage: multer.memoryStorage() });
 
 router.get('/', requireAuth, async (req, res) => {
   const { search, status, factoryId } = req.query;
-  const filter: Record<string, any> = { active: { $ne: false } };
+  const filter: Record<string, any> = { active: { $ne: false }, ...tenantScope(req) };
   if (factoryId) filter.factoryId = factoryId;
   if (status) filter.status = status;
   if (search && String(search).trim()) {
     const regex = new RegExp(String(search).trim(), 'i');
-    filter.$or = [
-      { internalOrderNo: regex },
-      { buyerName: regex },
-      { buyerPoNo: regex },
-      { styleNo: regex },
-      { styleDescription: regex },
+    filter.$and = [
+      {
+        $or: [
+          { internalOrderNo: regex },
+          { buyerName: regex },
+          { buyerPoNo: regex },
+          { styleNo: regex },
+          { styleDescription: regex },
+        ],
+      },
     ];
   }
   const orders = await Order.find(filter)
@@ -198,7 +204,15 @@ router.post(
   requireRole('Admin', 'PPC Manager', 'Planner'),
   async (req, res) => {
     try {
-      const payload = { ...req.body };
+      const {
+        hasCustomTna,
+        customTnaStages,
+        saveTnaAsTemplate,
+        tnaTemplateName,
+        ...orderBody
+      } = req.body;
+      const tenantId = getTenantId(req);
+      const payload = { ...orderBody, tenantId };
       if (!payload.factoryId) {
         const defaultFactory = await Factory.findOne({ active: true });
         if (defaultFactory) payload.factoryId = defaultFactory._id;
@@ -220,6 +234,76 @@ router.post(
       }
       payload.reviewWarnings = warnings;
       const created = await Order.create(payload);
+
+      // Auto-create Planning Profile with custom T&A / WAP / Embroidery stages if entered on Order Sheet
+      if (hasCustomTna && Array.isArray(customTnaStages) && customTnaStages.length > 0) {
+        const cleanStages = customTnaStages
+          .filter((s: any) => String(s?.stageName || '').trim())
+          .map((s: any, idx: number) => ({
+            stageId: s.stageId || `stage-${idx + 1}`,
+            stageName: String(s.stageName).trim(),
+            vendorName: String(s.vendorName || '').trim(),
+            sentDate: s.sentDate || '',
+            plannedReceiveDate: s.plannedReceiveDate || '',
+            actualReceiveDate: '',
+            status: 'Pending',
+            remarks: '',
+            rescheduledDate: '',
+            delayDays: 0,
+          }));
+
+        await OrderPlanningProfile.findOneAndUpdate(
+          { orderId: created._id },
+          {
+            $set: {
+              tenantId,
+              internalOrderNo: created.internalOrderNo,
+              buyerName: created.buyerName,
+              buyerPoNo: created.buyerPoNo,
+              styleNo: created.styleNo,
+              styleName: created.styleDescription,
+              productCategory: created.productCategory,
+              complexity: created.complexity || 'Basic',
+              totalQuantity: created.totalQuantity,
+              shipmentDate: created.shipmentDate,
+              hasCustomTna: true,
+              customTnaStages: cleanStages,
+              status: 'Draft',
+              savedBy: req.user!.name,
+              savedAt: new Date(),
+            },
+          },
+          { upsert: true }
+        );
+
+        // Optionally auto-save this stage sequence as a reusable template in T&A Stages Master
+        if (saveTnaAsTemplate && String(tnaTemplateName || '').trim()) {
+          const tplName = String(tnaTemplateName).trim();
+          const db = mongoose.connection.db;
+          if (db) {
+            await db.collection('tastagetemplates').updateOne(
+              { templateName: tplName, tenantId },
+              {
+                $set: {
+                  templateName: tplName,
+                  tenantId,
+                  description: `Saved from ${created.internalOrderNo} (${created.styleNo})`,
+                  stages: cleanStages.map((s: any, idx: number) => ({
+                    seq: idx + 1,
+                    stageName: s.stageName,
+                    vendorName: s.vendorName || '',
+                    defaultLeadDays: 2,
+                  })),
+                  createdBy: req.user!.name,
+                  updatedAt: new Date(),
+                },
+                $setOnInsert: { createdAt: new Date() },
+              },
+              { upsert: true }
+            );
+          }
+        }
+      }
       await logAudit({
         req,
         action: 'CREATE',

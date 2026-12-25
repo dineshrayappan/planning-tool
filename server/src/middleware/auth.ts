@@ -8,6 +8,20 @@ export interface AuthPayload {
   name: string;
   role: UserRole;
   factoryId?: string;
+  tenantId?: string;
+}
+
+/** Strict tenant isolation helper — 'default' also reads legacy untagged rows. */
+export function tenantScope(req: Request): Record<string, any> {
+  const tid = req.user?.tenantId || 'default';
+  if (tid === 'default') {
+    return { $or: [{ tenantId: 'default' }, { tenantId: { $exists: false } }, { tenantId: null }] };
+  }
+  return { tenantId: tid };
+}
+
+export function getTenantId(req: Request): string {
+  return req.user?.tenantId || 'default';
 }
 
 declare global {

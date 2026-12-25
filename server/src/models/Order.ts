@@ -2,12 +2,14 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IOrder extends Document {
   internalOrderNo: string;
+  tenantId?: string;
   buyerName: string;
   buyerPoNo: string;
   factoryId: mongoose.Types.ObjectId;
   styleNo: string;
   styleDescription: string;
   productCategory: string;
+  season?: string;
   complexity?: 'Basic' | 'Medium' | 'Hard';
   buyerStyleProfileId?: mongoose.Types.ObjectId;
   referenceStyleId?: mongoose.Types.ObjectId;
@@ -45,12 +47,14 @@ export interface IOrder extends Document {
 const OrderSchema = new Schema<IOrder>(
   {
     internalOrderNo: { type: String, required: true, unique: true, uppercase: true, trim: true },
+    tenantId: { type: String, default: 'default', index: true },
     buyerName: { type: String, required: true, trim: true },
     buyerPoNo: { type: String, required: true, trim: true },
     factoryId: { type: Schema.Types.ObjectId, ref: 'Factory', required: true },
     styleNo: { type: String, required: true, trim: true },
     styleDescription: { type: String, required: true, trim: true },
     productCategory: { type: String, required: true, trim: true },
+    season: { type: String, trim: true },
     complexity: { type: String, enum: ['Basic', 'Medium', 'Hard'] },
     buyerStyleProfileId: { type: Schema.Types.ObjectId, ref: 'BuyerStyleProfile' },
     referenceStyleId: { type: Schema.Types.ObjectId, ref: 'OperationBreakdown' },

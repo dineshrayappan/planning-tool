@@ -1196,3 +1196,182 @@ export const CapacityMaterialSection: React.FC = () => {
     </Row>
   );
 };
+
+/* ---------- 5. T&A Stages Master (Reusable WAP / Embroidery / Wash Templates) ---------- */
+export const TnaStagesMasterSection: React.FC = () => {
+  const queryClient = useQueryClient();
+  const [search, setSearch] = useState('');
+  const [open, setOpen] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [description, setDescription] = useState('');
+  const [stages, setStages] = useState<Array<{ stageName: string; vendorName: string; defaultLeadDays: number }>>([
+    { stageName: 'WAP / Print', vendorName: '', defaultLeadDays: 2 },
+    { stageName: 'Embroidery', vendorName: '', defaultLeadDays: 3 },
+  ]);
+
+  const { data = [], isLoading } = useQuery({
+    queryKey: ['tna-templates', search],
+    queryFn: async () =>
+      (await api.get('/uploaded-masters/tna-templates', { params: { search: search || undefined } })).data,
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: () =>
+      api.post('/uploaded-masters/tna-templates', { templateName, description, stages }),
+    onSuccess: () => {
+      message.success(`Saved T&A template "${templateName}"`);
+      queryClient.invalidateQueries({ queryKey: ['tna-templates'] });
+      setOpen(false);
+      setTemplateName('');
+      setDescription('');
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not save template'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/uploaded-masters/tna-templates/${id}`),
+    onSuccess: () => {
+      message.success('Template deleted');
+      queryClient.invalidateQueries({ queryKey: ['tna-templates'] });
+    },
+  });
+
+  return (
+    <Space direction="vertical" size={14} style={{ width: '100%' }}>
+      <Alert
+        type="info"
+        showIcon
+        message="T&A Stages Master"
+        description="Save reusable WAP / Print / Embroidery / Wash / Custom stage templates here (or directly from any order in Planning Management) and reuse them in 1 click."
+      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+          placeholder="Search template name..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 260 }}
+        />
+        <Button
+          type="primary"
+          icon={<PlusOutlined />}
+          onClick={() => {
+            setTemplateName('');
+            setDescription('');
+            setStages([{ stageName: 'WAP / Print', vendorName: '', defaultLeadDays: 2 }]);
+            setOpen(true);
+          }}
+        >
+          New T&amp;A Template
+        </Button>
+      </div>
+
+      <Table
+        loading={isLoading}
+        rowKey="_id"
+        dataSource={data}
+        locale={{ emptyText: <Empty description="No T&A Stage templates saved yet." /> }}
+        columns={[
+          { title: 'Template Name', dataIndex: 'templateName', render: (v: string) => <strong>{v}</strong> },
+          { title: 'Description', dataIndex: 'description', render: (v: string) => v || '—' },
+          {
+            title: 'Stages',
+            render: (_: any, r: any) => (
+              <Space wrap size={4}>
+                {(r.stages || []).map((s: any, i: number) => (
+                  <Tag key={i} color="blue">
+                    {i + 1}. {s.stageName} ({s.defaultLeadDays || 2}d)
+                  </Tag>
+                ))}
+              </Space>
+            ),
+          },
+          { title: 'Created By', dataIndex: 'createdBy', width: 130 },
+          {
+            title: 'Action',
+            width: 140,
+            render: (_: any, r: any) => (
+              <Space size={6}>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setTemplateName(r.templateName);
+                    setDescription(r.description || '');
+                    setStages(r.stages || []);
+                    setOpen(true);
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button size="small" danger icon={<DeleteOutlined />} onClick={() => deleteMutation.mutate(r._id)} />
+              </Space>
+            ),
+          },
+        ]}
+      />
+
+      <Modal
+        title="Save T&A Stages Template"
+        open={open}
+        onCancel={() => setOpen(false)}
+        onOk={() => saveMutation.mutate()}
+        okText="Save Template"
+        confirmLoading={saveMutation.isPending}
+        width={680}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Row gutter={[12, 8]}>
+            <Col xs={24} sm={12}>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Template Name</div>
+              <Input placeholder="e.g. Print + Embroidery Route" value={templateName} onChange={(e) => setTemplateName(e.target.value)} />
+            </Col>
+            <Col xs={24} sm={12}>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Description</div>
+              <Input placeholder="Optional note" value={description} onChange={(e) => setDescription(e.target.value)} />
+            </Col>
+          </Row>
+          <Button size="small" icon={<PlusOutlined />} onClick={() => setStages([...stages, { stageName: '', vendorName: '', defaultLeadDays: 2 }])}>
+            Add Stage
+          </Button>
+          <Table
+            size="small"
+            pagination={false}
+            rowKey={(_, i) => String(i)}
+            dataSource={stages}
+            columns={[
+              { title: '#', width: 40, render: (_: any, __: any, i: number) => i + 1 },
+              {
+                title: 'Stage Name',
+                render: (_: any, r: any, idx: number) => (
+                  <Input size="small" value={r.stageName} placeholder="e.g. WAP / Print, Embroidery, Wash" onChange={(e) => { const n = [...stages]; n[idx] = { ...n[idx], stageName: e.target.value }; setStages(n); }} />
+                ),
+              },
+              {
+                title: 'Default Vendor',
+                width: 150,
+                render: (_: any, r: any, idx: number) => (
+                  <Input size="small" value={r.vendorName} placeholder="Optional" onChange={(e) => { const n = [...stages]; n[idx] = { ...n[idx], vendorName: e.target.value }; setStages(n); }} />
+                ),
+              },
+              {
+                title: 'Lead Days',
+                width: 90,
+                render: (_: any, r: any, idx: number) => (
+                  <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.defaultLeadDays} onChange={(v) => { const n = [...stages]; n[idx] = { ...n[idx], defaultLeadDays: Number(v) || 0 }; setStages(n); }} />
+                ),
+              },
+              {
+                title: '',
+                width: 40,
+                render: (_: any, __: any, idx: number) => (
+                  <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setStages(stages.filter((_, i) => i !== idx))} />
+                ),
+              },
+            ]}
+          />
+        </Space>
+      </Modal>
+    </Space>
+  );
+};

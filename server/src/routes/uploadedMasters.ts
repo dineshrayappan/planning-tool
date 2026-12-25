@@ -2,7 +2,7 @@ import { Router } from 'express';
 import mongoose from 'mongoose';
 import multer from 'multer';
 import ExcelJS from 'exceljs';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
 
 const router = Router();
@@ -608,5 +608,81 @@ router.post(
     }
   }
 );
+
+// ---------- 4. T&A Stages Master Templates (tastagetemplates) ----------
+router.get('/tna-templates', requireAuth, async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const filter: Record<string, any> = { ...tenantScope(req) };
+    if (search) {
+      const rx = new RegExp(search, 'i');
+      filter.$and = [{ $or: [{ templateName: rx }, { description: rx }] }];
+    }
+    const items = await getDb().collection('tastagetemplates').find(filter).sort({ updatedAt: -1 }).toArray();
+    res.json(items);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/tna-templates', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+  try {
+    const { templateName, description = '', stages = [] } = req.body;
+    if (!templateName || !String(templateName).trim()) {
+      res.status(400).json({ error: 'templateName is required' });
+      return;
+    }
+    const tenantId = getTenantId(req);
+    const cleanStages = (Array.isArray(stages) ? stages : [])
+      .filter((s: any) => String(s?.stageName || '').trim())
+      .map((s: any, idx: number) => ({
+        seq: idx + 1,
+        stageName: String(s.stageName).trim(),
+        vendorName: String(s.vendorName || '').trim(),
+        defaultLeadDays: Number(s.defaultLeadDays) || 2,
+      }));
+    const doc = {
+      templateName: String(templateName).trim(),
+      tenantId,
+      description: String(description || '').trim(),
+      stages: cleanStages,
+      createdBy: req.user!.name,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const col = getDb().collection('tastagetemplates');
+    const existing = await col.findOne({ templateName: doc.templateName, tenantId });
+    if (existing) {
+      const updated = await col.findOneAndUpdate(
+        { _id: existing._id },
+        { $set: { description: doc.description, stages: doc.stages, updatedAt: new Date() } },
+        { returnDocument: 'after' }
+      );
+      res.json(updated);
+      return;
+    }
+    const result = await col.insertOne(doc);
+    await logAudit({
+      req,
+      action: 'CREATE',
+      entityType: 'TnaStageTemplate',
+      entityId: String(result.insertedId),
+      summary: `Saved T&A Stages Template "${doc.templateName}" (${cleanStages.length} stages)`,
+    });
+    res.status(201).json({ _id: result.insertedId, ...doc });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/tna-templates/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+  try {
+    const id = new mongoose.Types.ObjectId(String(req.params.id));
+    await getDb().collection('tastagetemplates').deleteOne({ _id: id });
+    res.json({ deleted: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 export default router;

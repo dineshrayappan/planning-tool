@@ -13,6 +13,10 @@ import {
   Table,
   Tag,
   Divider,
+  Button,
+  Select,
+  Alert,
+  message,
 } from 'antd';
 import {
   SearchOutlined,
@@ -20,16 +24,43 @@ import {
   ExclamationOutlined,
   ClockCircleOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 
 export const TACalendarPage: React.FC = () => {
   const { selectedFactoryId } = useAuth();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'delayed' | 'ontrack'>('all');
   const [selectedDetail, setSelectedDetail] = useState<{ plan: any; stageIndex: number } | null>(null);
+  const [activeCustom, setActiveCustom] = useState<{ order: any; stageIdx: number; draft: any } | null>(null);
+
+  const { data: tnaOrders = [] } = useQuery({
+    queryKey: ['tna-tracker'],
+    queryFn: async () => (await api.get('/planning-management/tna-tracker')).data,
+  });
+
+  const updateCustomStageMutation = useMutation({
+    mutationFn: async () => {
+      if (!activeCustom) return null;
+      const updatedStages = [...(activeCustom.order.stages || [])];
+      updatedStages[activeCustom.stageIdx] = { ...activeCustom.draft };
+      return (
+        await api.post(`/planning-management/orders/${activeCustom.order.orderId}/tna-stages`, {
+          hasCustomTna: true,
+          stages: updatedStages,
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      message.success('T&A stage updated dynamically!');
+      queryClient.invalidateQueries({ queryKey: ['tna-tracker'] });
+      setActiveCustom(null);
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not update T&A stage'),
+  });
 
   const { data: plans = [], isLoading } = useQuery({
     queryKey: ['plans', selectedFactoryId],
@@ -178,6 +209,176 @@ export const TACalendarPage: React.FC = () => {
           </Card>
         </Col>
       </Row>
+
+      {/* Live Order Custom T&A / WAP / Embroidery Tracker */}
+      {tnaOrders.length > 0 && (
+        <Card
+          className="stat-card"
+          style={{ marginBottom: 20 }}
+          title={`Order Custom T&A Tracker — WAP / Embroidery / Wash (${tnaOrders.length})`}
+        >
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            {tnaOrders.map((ord: any) => (
+              <div
+                key={String(ord._id)}
+                style={{
+                  border: '1px solid #E2E8F0',
+                  borderRadius: 10,
+                  padding: '12px 14px',
+                  background: '#F8FAFC',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                  <Space wrap>
+                    <strong style={{ color: '#2563EB' }}>{ord.internalOrderNo}</strong>
+                    <span>{ord.styleNo}</span>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {ord.buyerName} · {ord.totalQuantity?.toLocaleString()} pcs · Ship {ord.shipmentDate}
+                    </Typography.Text>
+                  </Space>
+                </div>
+                <Space wrap size={8}>
+                  {(ord.stages || []).map((st: any, idx: number) => {
+                    const color =
+                      st.status === 'Received'
+                        ? st.delayDays > 0
+                          ? 'warning'
+                          : st.delayDays < 0
+                          ? 'blue'
+                          : 'success'
+                        : st.status === 'Not Received' || st.isOverdue
+                        ? 'error'
+                        : 'default';
+                    return (
+                      <Tag
+                        key={st.stageId || idx}
+                        color={color}
+                        style={{ cursor: 'pointer', padding: '5px 10px', fontSize: 12 }}
+                        onClick={() => setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
+                      >
+                        <strong>{idx + 1}. {st.stageName}</strong> · {st.computedLabel || st.status}
+                        {st.plannedReceiveDate && ` (Plan: ${st.plannedReceiveDate})`}
+                      </Tag>
+                    );
+                  })}
+                </Space>
+              </div>
+            ))}
+          </Space>
+        </Card>
+      )}
+
+      {/* Custom T&A Stage Update & Variance Drawer */}
+      <Drawer
+        title={
+          activeCustom
+            ? `${activeCustom.order.internalOrderNo} — ${activeCustom.draft.stageName}`
+            : 'T&A Stage Details'
+        }
+        open={Boolean(activeCustom)}
+        onClose={() => setActiveCustom(null)}
+        width={460}
+        extra={
+          <Button
+            type="primary"
+            loading={updateCustomStageMutation.isPending}
+            onClick={() => updateCustomStageMutation.mutate()}
+          >
+            Update Stage
+          </Button>
+        }
+      >
+        {activeCustom && (
+          <Space direction="vertical" size={14} style={{ width: '100%' }}>
+            <Card size="small" style={{ background: '#F8FAFC' }}>
+              <Row gutter={[8, 8]} style={{ fontSize: 13 }}>
+                <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Style</div><strong>{activeCustom.order.styleNo}</strong></Col>
+                <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Buyer</div><strong>{activeCustom.order.buyerName}</strong></Col>
+                <Col span={24}>
+                  <div style={{ color: '#64748B', fontSize: 11 }}>Variance vs Planned Date</div>
+                  <strong style={{ color: activeCustom.draft.delayDays > 0 ? '#E11D48' : activeCustom.draft.delayDays < 0 ? '#2563EB' : '#16A34A' }}>
+                    {activeCustom.draft.computedLabel || activeCustom.draft.status}
+                  </strong>
+                </Col>
+              </Row>
+            </Card>
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Status</div>
+              <Select
+                style={{ width: '100%' }}
+                value={activeCustom.draft.status}
+                options={[
+                  { value: 'Pending', label: 'Pending' },
+                  { value: 'Sent', label: 'Sent' },
+                  { value: 'Received', label: 'Received' },
+                  { value: 'Not Received', label: 'Not Received (Reschedule Next Day)' },
+                ]}
+                onChange={(v) =>
+                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, status: v } })
+                }
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sent Date</div>
+              <Input
+                type="date"
+                value={activeCustom.draft.sentDate || ''}
+                onChange={(e) =>
+                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, sentDate: e.target.value } })
+                }
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Planned Receive Date</div>
+              <Input
+                type="date"
+                value={activeCustom.draft.plannedReceiveDate || ''}
+                onChange={(e) =>
+                  setActiveCustom({
+                    ...activeCustom,
+                    draft: { ...activeCustom.draft, plannedReceiveDate: e.target.value },
+                  })
+                }
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Actual Receive Date</div>
+              <Input
+                type="date"
+                value={activeCustom.draft.actualReceiveDate || ''}
+                onChange={(e) =>
+                  setActiveCustom({
+                    ...activeCustom,
+                    draft: {
+                      ...activeCustom.draft,
+                      actualReceiveDate: e.target.value,
+                      status: e.target.value ? 'Received' : activeCustom.draft.status,
+                    },
+                  })
+                }
+              />
+            </div>
+            <div>
+              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Remarks / Delay Reason</div>
+              <Input.TextArea
+                rows={3}
+                placeholder="Why delayed / not received?"
+                value={activeCustom.draft.remarks || ''}
+                onChange={(e) =>
+                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, remarks: e.target.value } })
+                }
+              />
+            </div>
+            {activeCustom.draft.rescheduledDate && (
+              <Alert
+                type="warning"
+                showIcon
+                message={`Rescheduled Next Working Day: ${activeCustom.draft.rescheduledDate}`}
+              />
+            )}
+          </Space>
+        )}
+      </Drawer>
 
       {/* Search & Filter Toolbar */}
       <div

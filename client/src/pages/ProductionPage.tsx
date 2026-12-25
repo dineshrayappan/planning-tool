@@ -32,11 +32,33 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 
-const BAR_COLORS: Record<string, string> = {
-  'on-time': '#10B981', // Green (≥3d buffer)
-  tight: '#F59E0B',     // Amber (0-2d buffer)
-  delayed: '#EF4444',   // Red (Delayed)
-};
+const DARK_STYLE_PALETTE = [
+  '#1E3A8A', // Deep Navy Blue
+  '#065F46', // Deep Emerald Green
+  '#581C87', // Deep Royal Purple
+  '#7C2D12', // Deep Burnt Rust
+  '#155E75', // Deep Ocean Teal
+  '#831843', // Deep Berry Maroon
+  '#312E81', // Deep Indigo
+  '#14532D', // Deep Forest Green
+  '#713F12', // Deep Bronze Amber
+  '#1F2937', // Deep Charcoal Slate
+  '#4C1D95', // Deep Violet
+  '#0C4A6E', // Deep Steel Blue
+  '#881337', // Deep Crimson Wine
+  '#365314', // Deep Olive Moss
+  '#3F3F46', // Deep Graphite
+  '#6B21A8', // Deep Plum
+];
+
+function getStyleDarkColor(styleKey: string): string {
+  const s = String(styleKey || 'default').toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return DARK_STYLE_PALETTE[hash % DARK_STYLE_PALETTE.length];
+}
 
 interface AlarmState {
   order: any;
@@ -604,17 +626,17 @@ export const ProductionPage: React.FC = () => {
           </div>
 
           <Space size={14} wrap style={{ fontSize: 12, fontWeight: 500 }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#059669' }}>
-              <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#10B981', display: 'inline-block' }} />
-              On-Time (≥3d buffer)
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#0F172A' }}>
+              <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#1E3A8A', display: 'inline-block' }} />
+              Unique Dark Color / Style
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#D97706' }}>
-              <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#F59E0B', display: 'inline-block' }} />
-              Tight (0–2d buffer)
+              <span style={{ width: 9, height: 9, borderRadius: '50%', border: '2px solid #F59E0B', display: 'inline-block' }} />
+              Tight Border (0–2d)
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#DC2626' }}>
-              <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#EF4444', display: 'inline-block' }} />
-              Delayed / Critical
+              <span style={{ width: 9, height: 9, borderRadius: '50%', border: '2px solid #EF4444', display: 'inline-block' }} />
+              Delayed Border
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#64748B' }}>
               <span
@@ -759,7 +781,13 @@ export const ProductionPage: React.FC = () => {
                             1,
                             endIdx >= startIdx ? endIdx - startIdx + 1 : Math.min(bar.durationDays, dates.length - startIdx)
                           );
-                          const bg = BAR_COLORS[bar.status] || '#10B981';
+                          const bg = getStyleDarkColor(bar.styleNo || bar.internalOrderNo);
+                          const statusBorder =
+                            bar.status === 'delayed'
+                              ? '2px solid #EF4444'
+                              : bar.status === 'tight'
+                              ? '2px solid #F59E0B'
+                              : '1px solid rgba(255,255,255,0.22)';
 
                           return (
                             <div
@@ -783,12 +811,13 @@ export const ProductionPage: React.FC = () => {
                                 height: 46,
                                 borderRadius: 8,
                                 background: bg,
+                                border: statusBorder,
                                 color: '#FFFFFF',
                                 padding: '4px 8px',
                                 zIndex: 3,
                                 cursor: 'pointer',
                                 overflow: 'hidden',
-                                boxShadow: '0 2px 6px rgba(15,23,42,0.14)',
+                                boxShadow: '0 2px 8px rgba(15,23,42,0.24)',
                                 display: 'flex',
                                 flexDirection: 'column',
                                 justifyContent: 'center',

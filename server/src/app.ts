@@ -16,6 +16,7 @@ import reportRoutes from './routes/reports';
 import referenceStyleRoutes from './routes/referenceStyles';
 import uploadedMasterRoutes from './routes/uploadedMasters';
 import planningManagementRoutes from './routes/planningManagement';
+import iotRoutes from './routes/iot';
 
 const app = express();
 
@@ -45,6 +46,9 @@ async function ensureDefaultUsers(): Promise<void> {
 
 export async function ensureDB(): Promise<void> {
   if (!connectPromise) {
+    if (process.env.VERCEL && !process.env.MONGODB_URI) {
+      throw new Error('MONGODB_URI is not configured in Vercel Environment Variables');
+    }
     const uri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/smart_planning_tool';
     connectPromise = connectDB(uri)
       .then(async () => {
@@ -64,7 +68,13 @@ export async function ensureDB(): Promise<void> {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'Smart Production Planning Tool API', version: '1.0.0' });
+  res.json({
+    ok: true,
+    service: 'Smart Production Planning Tool API',
+    version: '1.0.0',
+    dbConfigured: Boolean(process.env.MONGODB_URI),
+    isVercel: Boolean(process.env.VERCEL),
+  });
 });
 
 app.use(async (_req, _res, next) => {
@@ -85,6 +95,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/reference-styles', referenceStyleRoutes);
 app.use('/api/uploaded-masters', uploadedMasterRoutes);
 app.use('/api/planning-management', planningManagementRoutes);
+app.use('/api/iot', iotRoutes);
 
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', err);

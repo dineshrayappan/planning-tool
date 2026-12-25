@@ -36,6 +36,7 @@ import {
   OperationMasterSection,
   ObtcChartSection,
   CapacityMaterialSection,
+  TnaStagesMasterSection,
 } from '../components/UploadedMastersSections';
 
 interface FormFieldDef {
@@ -308,7 +309,7 @@ const MASTER_DEFS: MasterDef[] = [
 export const MastersPage: React.FC = () => {
   const { selectedFactoryId, user } = useAuth();
   const queryClient = useQueryClient();
-  const [sectionTab, setSectionTab] = useState<'ob-thread' | 'factory-setup'>('ob-thread');
+  const [sectionTab, setSectionTab] = useState<'ob-thread' | 'tna-master' | 'factory-setup'>('ob-thread');
   const [setupSubTab, setSetupSubTab] = useState<'factory' | 'smv' | 'operations' | 'cap-mat'>('factory');
   const [activeKey, setActiveKey] = useState('factories');
   const [search, setSearch] = useState('');
@@ -465,6 +466,11 @@ export const MastersPage: React.FC = () => {
               key: 'ob-thread',
               label: 'Style OB&TC Charts (Single Source)',
               children: <ObtcChartSection />,
+            },
+            {
+              key: 'tna-master',
+              label: 'T&A Stages Master',
+              children: <TnaStagesMasterSection />,
             },
             {
               key: 'factory-setup',

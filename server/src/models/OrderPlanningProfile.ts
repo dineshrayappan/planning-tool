@@ -3,6 +3,7 @@ import mongoose, { Schema, Document } from 'mongoose';
 export interface IOrderPlanningProfile extends Document {
   orderId: mongoose.Types.ObjectId;
   internalOrderNo: string;
+  tenantId?: string;
   buyerName: string;
   buyerPoNo: string;
   styleNo: string;
@@ -113,6 +114,20 @@ export interface IOrderPlanningProfile extends Document {
     savedBy?: string;
   };
 
+  hasCustomTna?: boolean;
+  customTnaStages?: Array<{
+    stageId: string;
+    stageName: string;
+    vendorName?: string;
+    sentDate?: string;
+    plannedReceiveDate?: string;
+    actualReceiveDate?: string;
+    status: 'Pending' | 'Sent' | 'Received' | 'Not Received';
+    remarks?: string;
+    rescheduledDate?: string;
+    delayDays?: number;
+  }>;
+
   status: 'Draft' | 'Saved';
   savedBy: string;
   savedAt: Date;
@@ -122,6 +137,7 @@ const OrderPlanningProfileSchema = new Schema<IOrderPlanningProfile>(
   {
     orderId: { type: Schema.Types.ObjectId, ref: 'Order', required: true, unique: true },
     internalOrderNo: { type: String, required: true, trim: true },
+    tenantId: { type: String, default: 'default', index: true },
     buyerName: { type: String, required: true, trim: true },
     buyerPoNo: { type: String, default: '', trim: true },
     styleNo: { type: String, required: true, trim: true },
@@ -149,6 +165,9 @@ const OrderPlanningProfileSchema = new Schema<IOrderPlanningProfile>(
 
     cuttingPlan: { type: Schema.Types.Mixed, default: null },
     sewingPlan: { type: Schema.Types.Mixed, default: null },
+
+    hasCustomTna: { type: Boolean, default: false },
+    customTnaStages: { type: Schema.Types.Mixed, default: [] },
 
     status: { type: String, enum: ['Draft', 'Saved'], default: 'Saved' },
     savedBy: { type: String, required: true },

@@ -15,6 +15,10 @@ import {
   Popconfirm,
   message,
   Tag,
+  Row,
+  Col,
+  Switch,
+  Checkbox,
 } from 'antd';
 import {
   PlusOutlined,
@@ -22,6 +26,7 @@ import {
   DownloadOutlined,
   CheckOutlined,
   SearchOutlined,
+  DeleteOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, downloadFile } from '../api';
@@ -35,7 +40,23 @@ export const OrdersPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [createOpen, setCreateOpen] = useState(false);
   const [extractedPreview, setExtractedPreview] = useState<any[] | null>(null);
+  const [colourRows, setColourRows] = useState<Array<{ colour: string; qty: number }>>([
+    { colour: 'Navy Blue', qty: 1000 },
+  ]);
+  const [hasCustomTna, setHasCustomTna] = useState(false);
+  const [customTnaStages, setCustomTnaStages] = useState<
+    Array<{ stageName: string; sentDate: string; plannedReceiveDate: string }>
+  >([]);
+  const [saveTnaAsTemplate, setSaveTnaAsTemplate] = useState(false);
+  const [tnaTemplateName, setTnaTemplateName] = useState('');
   const [form] = Form.useForm();
+
+  const totalColourQty = colourRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+
+  const { data: tnaTemplates = [] } = useQuery({
+    queryKey: ['tna-templates'],
+    queryFn: async () => (await api.get('/uploaded-masters/tna-templates')).data,
+  });
 
   const { data: orders = [], isLoading } = useQuery({
     queryKey: ['orders', selectedFactoryId, search, statusFilter],
@@ -63,6 +84,13 @@ export const OrdersPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['orders'] });
       setCreateOpen(false);
       form.resetFields();
+      setColourRows([{ colour: 'Navy Blue', qty: 1000 }]);
+      setHasCustomTna(false);
+      setCustomTnaStages([]);
+      setSaveTnaAsTemplate(false);
+      setTnaTemplateName('');
+      queryClient.invalidateQueries({ queryKey: ['tna-templates'] });
+      queryClient.invalidateQueries({ queryKey: ['tna-tracker'] });
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not create order'),
   });
@@ -164,6 +192,16 @@ export const OrdersPage: React.FC = () => {
             { title: 'Order No', dataIndex: 'internalOrderNo', sorter: (a: any, b: any) => a.internalOrderNo.localeCompare(b.internalOrderNo), render: (v: any) => <Typography.Text strong>{v}</Typography.Text> },
             { title: 'Buyer / PO', render: (_: any, r: any) => <div><div>{r.buyerName}</div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.buyerPoNo}</Typography.Text></div> },
             { title: 'Style', render: (_: any, r: any) => <div><div>{r.styleNo}</div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.styleDescription}</Typography.Text></div> },
+            { title: 'Season', dataIndex: 'season', width: 105, render: (v: string) => (v ? <Tag color="purple">{v}</Tag> : '—') },
+            {
+              title: 'Colours',
+              width: 140,
+              render: (_: any, r: any) => {
+                const list = r.colourSizeMatrix || [];
+                if (list.length <= 1) return list[0]?.colour || '—';
+                return <Tag color="cyan">{list.length} colours</Tag>;
+              },
+            },
             { title: 'Qty', dataIndex: 'totalQuantity', sorter: (a: any, b: any) => a.totalQuantity - b.totalQuantity, render: (v: any) => v.toLocaleString() },
             { title: 'Shipment Date', dataIndex: 'shipmentDate', sorter: (a: any, b: any) => a.shipmentDate.localeCompare(b.shipmentDate) },
             {
@@ -206,79 +244,350 @@ export const OrdersPage: React.FC = () => {
         onCancel={() => setCreateOpen(false)}
         onOk={() => form.submit()}
         okText="Save as Draft Review"
-        width={680}
+        confirmLoading={createMutation.isPending}
+        width={780}
       >
         <Form
           form={form}
           layout="vertical"
           onFinish={(vals) => {
+            const validColours = colourRows.filter((c) => c.colour.trim() && Number(c.qty) > 0);
+            if (validColours.length === 0) {
+              message.error('Please add at least one colour with quantity > 0.');
+              return;
+            }
+            const computedTotal = validColours.reduce((s, c) => s + Number(c.qty), 0);
             createMutation.mutate({
               ...vals,
-              colourSizeMatrix: [
-                {
-                  colour: vals.colour || 'Standard',
-                  sizes: { S: Math.round(vals.totalQuantity * 0.2), M: Math.round(vals.totalQuantity * 0.3), L: Math.round(vals.totalQuantity * 0.3), XL: vals.totalQuantity - Math.round(vals.totalQuantity * 0.8) },
-                  colourTotal: vals.totalQuantity,
-                },
-              ],
+              totalQuantity: computedTotal,
+              hasCustomTna,
+              customTnaStages: hasCustomTna ? customTnaStages : [],
+              saveTnaAsTemplate: hasCustomTna && saveTnaAsTemplate,
+              tnaTemplateName: hasCustomTna && saveTnaAsTemplate ? tnaTemplateName : '',
+              colourSizeMatrix: validColours.map((c) => {
+                const q = Number(c.qty);
+                return {
+                  colour: c.colour.trim(),
+                  sizes: {
+                    S: Math.round(q * 0.2),
+                    M: Math.round(q * 0.3),
+                    L: Math.round(q * 0.3),
+                    XL: Math.max(0, q - Math.round(q * 0.8)),
+                  },
+                  colourTotal: q,
+                };
+              }),
             });
           }}
         >
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item label="Buyer Name" name="buyerName" rules={[{ required: true }]} style={{ width: 280 }}>
-              <Input placeholder="e.g. Nordic Wear" />
-            </Form.Item>
-            <Form.Item label="Buyer PO No" name="buyerPoNo" rules={[{ required: true }]} style={{ width: 280 }}>
-              <Input placeholder="e.g. PO-NW-9012" />
-            </Form.Item>
-          </Space>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item label="Style No" name="styleNo" rules={[{ required: true }]} style={{ width: 180 }}>
-              <Select
-                showSearch
-                placeholder="Select style"
-                options={[
-                  { value: 'ST-POLO-101', label: 'ST-POLO-101 (Polo)' },
-                  { value: 'ST-HOOD-204', label: 'ST-HOOD-204 (Hoodie)' },
-                  { value: 'ST-SHRT-301', label: 'ST-SHRT-301 (Shirt)' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item label="Style Description" name="styleDescription" rules={[{ required: true }]} style={{ width: 240 }}>
-              <Input placeholder="Men Cotton Pique Polo" />
-            </Form.Item>
-            <Form.Item label="Category" name="productCategory" initialValue="Men" style={{ width: 140 }}>
-              <Select options={[{ value: 'Kids' }, { value: 'Women' }, { value: 'Men' }, { value: 'Babies' }, { value: 'Knits' }, { value: 'Woven' }]} />
-            </Form.Item>
-            <Form.Item label="Complexity" name="complexity" initialValue="Basic" style={{ width: 120 }}>
-              <Select options={[{ value: 'Basic' }, { value: 'Medium' }, { value: 'Hard' }]} />
-            </Form.Item>
-          </Space>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item label="Factory" name="factoryId" initialValue={factories[0]?._id} style={{ width: 240 }}>
-              <Select options={factories.map((f: any) => ({ value: f._id, label: f.name }))} />
-            </Form.Item>
-            <Form.Item label="Total Quantity (pcs)" name="totalQuantity" rules={[{ required: true }]} style={{ width: 160 }}>
-              <InputNumber min={1} style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item label="Primary Colour" name="colour" initialValue="Navy Blue" style={{ width: 160 }}>
-              <Input />
-            </Form.Item>
-          </Space>
-          <Space style={{ width: '100%' }} size={16}>
-            <Form.Item label="Order Date" name="orderDate" initialValue={new Date().toISOString().slice(0, 10)} rules={[{ required: true }]}>
-              <Input type="date" />
-            </Form.Item>
-            <Form.Item label="Delivery Date" name="requiredDeliveryDate" rules={[{ required: true }]}>
-              <Input type="date" />
-            </Form.Item>
-            <Form.Item label="Shipment Date" name="shipmentDate" rules={[{ required: true }]}>
-              <Input type="date" />
-            </Form.Item>
-          </Space>
-          <Form.Item label="Fabric Details" name="fabricDetails">
-            <Input placeholder="100% Cotton Pique 220 GSM" />
-          </Form.Item>
+          <Row gutter={[14, 0]}>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Buyer Name" name="buyerName" rules={[{ required: true, message: 'Enter buyer name' }]}>
+                <Input placeholder="e.g. Nordic Wear" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Buyer PO No" name="buyerPoNo" rules={[{ required: true, message: 'Enter PO number' }]}>
+                <Input placeholder="e.g. PO-NW-9012" />
+              </Form.Item>
+            </Col>
+
+            <Col xs={24} sm={8}>
+              <Form.Item label="Style No" name="styleNo" rules={[{ required: true, message: 'Enter style number' }]}>
+                <Input placeholder="e.g. 11105291 or ST-POLO-101" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={16}>
+              <Form.Item label="Style Description" name="styleDescription" rules={[{ required: true, message: 'Enter description' }]}>
+                <Input placeholder="Men Cotton Pique Polo" />
+              </Form.Item>
+            </Col>
+
+            <Col xs={12} sm={8}>
+              <Form.Item label="Category" name="productCategory" initialValue="Men" rules={[{ required: true }]}>
+                <Select options={[{ value: 'Kids' }, { value: 'Women' }, { value: 'Men' }, { value: 'Babies' }]} />
+              </Form.Item>
+            </Col>
+            <Col xs={12} sm={8}>
+              <Form.Item label="Complexity" name="complexity" initialValue="Basic" rules={[{ required: true }]}>
+                <Select options={[{ value: 'Basic' }, { value: 'Medium' }, { value: 'Hard' }]} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item label="Season" name="season" initialValue="Spring" rules={[{ required: true }]}>
+                <Select
+                  options={[
+                    { value: 'Spring', label: 'Spring' },
+                    { value: 'Summer', label: 'Summer' },
+                    { value: 'Fall', label: 'Fall' },
+                    { value: 'Winter', label: 'Winter' },
+                    { value: 'Holiday', label: 'Holiday' },
+                    { value: 'Back to School', label: 'Back to School' },
+                    { value: 'Year-Round', label: 'Year-Round' },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+
+            <Col xs={24} sm={12}>
+              <Form.Item label="Factory" name="factoryId" initialValue={factories[0]?._id}>
+                <Select options={factories.map((f: any) => ({ value: f._id, label: f.name }))} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item label="Fabric Details" name="fabricDetails">
+                <Input placeholder="100% Cotton Pique 220 GSM" />
+              </Form.Item>
+            </Col>
+
+            {/* Multi-Colour Quantity Breakdown */}
+            <Col span={24}>
+              <Card
+                size="small"
+                title={
+                  <Space>
+                    <span>Colour-wise Order Quantity</span>
+                    <Tag color="blue">Total: <strong>{totalColourQty.toLocaleString()} pcs</strong></Tag>
+                  </Space>
+                }
+                extra={
+                  <Button
+                    size="small"
+                    icon={<PlusOutlined />}
+                    onClick={() => setColourRows([...colourRows, { colour: '', qty: 0 }])}
+                  >
+                    Add Colour
+                  </Button>
+                }
+                style={{ marginBottom: 16, background: '#F8FAFC', borderColor: '#E2E8F0' }}
+              >
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey={(_, i) => String(i)}
+                  dataSource={colourRows}
+                  columns={[
+                    { title: '#', width: 42, render: (_: any, __: any, i: number) => i + 1 },
+                    {
+                      title: 'Colour Name',
+                      render: (_: any, r: any, idx: number) => (
+                        <Input
+                          size="small"
+                          placeholder="e.g. Navy Blue, White, Olive"
+                          value={r.colour}
+                          onChange={(e) => {
+                            const next = [...colourRows];
+                            next[idx] = { ...next[idx], colour: e.target.value };
+                            setColourRows(next);
+                          }}
+                        />
+                      ),
+                    },
+                    {
+                      title: 'Order Qty (pcs)',
+                      width: 150,
+                      render: (_: any, r: any, idx: number) => (
+                        <InputNumber
+                          size="small"
+                          min={0}
+                          style={{ width: '100%' }}
+                          value={r.qty}
+                          onChange={(v) => {
+                            const next = [...colourRows];
+                            next[idx] = { ...next[idx], qty: Number(v) || 0 };
+                            setColourRows(next);
+                          }}
+                        />
+                      ),
+                    },
+                    {
+                      title: 'Share',
+                      width: 80,
+                      render: (_: any, r: any) =>
+                        totalColourQty > 0 ? `${Math.round(((Number(r.qty) || 0) / totalColourQty) * 100)}%` : '0%',
+                    },
+                    {
+                      title: '',
+                      width: 44,
+                      render: (_: any, __: any, idx: number) => (
+                        <Button
+                          size="small"
+                          danger
+                          type="text"
+                          icon={<DeleteOutlined />}
+                          disabled={colourRows.length <= 1}
+                          onClick={() => setColourRows(colourRows.filter((_, i) => i !== idx))}
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              </Card>
+            </Col>
+
+            <Col xs={24} sm={8}>
+              <Form.Item label="Order Date" name="orderDate" initialValue={new Date().toISOString().slice(0, 10)} rules={[{ required: true }]}>
+                <Input type="date" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item label="Delivery Date" name="requiredDeliveryDate" rules={[{ required: true, message: 'Select delivery date' }]}>
+                <Input type="date" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item label="Shipment Date" name="shipmentDate" rules={[{ required: true, message: 'Select shipment date' }]}>
+                <Input type="date" />
+              </Form.Item>
+            </Col>
+
+            {/* Optional Custom T&A / WAP / Embroidery Stages */}
+            <Col span={24}>
+              <Card
+                size="small"
+                style={{ background: '#F8FAFC', borderColor: '#E2E8F0', marginTop: 4 }}
+                title={
+                  <Space>
+                    <Switch size="small" checked={hasCustomTna} onChange={setHasCustomTna} />
+                    <span>
+                      {hasCustomTna
+                        ? 'Custom T&A Stages (WAP / Embroidery / Wash)'
+                        : 'Direct to Cutting (Toggle ON for WAP / Embroidery)'}
+                    </span>
+                  </Space>
+                }
+              >
+                {hasCustomTna && (
+                  <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <Select
+                        allowClear
+                        size="small"
+                        placeholder="Load saved T&A template..."
+                        style={{ width: 240 }}
+                        options={tnaTemplates.map((t: any) => ({
+                          value: t._id,
+                          label: `${t.templateName} (${(t.stages || []).length} stages)`,
+                        }))}
+                        onChange={(tplId) => {
+                          const tpl = tnaTemplates.find((t: any) => t._id === tplId);
+                          if (!tpl) return;
+                          const base = new Date().toISOString().slice(0, 10);
+                          setCustomTnaStages(
+                            (tpl.stages || []).map((st: any) => ({
+                              stageName: st.stageName,
+                              sentDate: base,
+                              plannedReceiveDate: base,
+                            }))
+                          );
+                        }}
+                      />
+                      <Button
+                        size="small"
+                        icon={<PlusOutlined />}
+                        onClick={() => {
+                          const today = new Date().toISOString().slice(0, 10);
+                          setCustomTnaStages([
+                            ...customTnaStages,
+                            { stageName: 'WAP / Print', sentDate: today, plannedReceiveDate: today },
+                          ]);
+                        }}
+                      >
+                        Add Stage
+                      </Button>
+                    </div>
+
+                    {customTnaStages.length > 0 && (
+                      <Table
+                        size="small"
+                        pagination={false}
+                        rowKey={(_, i) => String(i)}
+                        dataSource={customTnaStages}
+                        columns={[
+                          { title: '#', width: 38, render: (_: any, __: any, i: number) => i + 1 },
+                          {
+                            title: 'Stage Name',
+                            render: (_: any, r: any, idx: number) => (
+                              <Input
+                                size="small"
+                                placeholder="e.g. WAP, Embroidery, Wash"
+                                value={r.stageName}
+                                onChange={(e) => {
+                                  const n = [...customTnaStages];
+                                  n[idx] = { ...n[idx], stageName: e.target.value };
+                                  setCustomTnaStages(n);
+                                }}
+                              />
+                            ),
+                          },
+                          {
+                            title: 'Sent Date',
+                            width: 145,
+                            render: (_: any, r: any, idx: number) => (
+                              <Input
+                                size="small"
+                                type="date"
+                                value={r.sentDate}
+                                onChange={(e) => {
+                                  const n = [...customTnaStages];
+                                  n[idx] = { ...n[idx], sentDate: e.target.value };
+                                  setCustomTnaStages(n);
+                                }}
+                              />
+                            ),
+                          },
+                          {
+                            title: 'Planned Receive',
+                            width: 145,
+                            render: (_: any, r: any, idx: number) => (
+                              <Input
+                                size="small"
+                                type="date"
+                                value={r.plannedReceiveDate}
+                                onChange={(e) => {
+                                  const n = [...customTnaStages];
+                                  n[idx] = { ...n[idx], plannedReceiveDate: e.target.value };
+                                  setCustomTnaStages(n);
+                                }}
+                              />
+                            ),
+                          },
+                          {
+                            title: '',
+                            width: 40,
+                            render: (_: any, __: any, idx: number) => (
+                              <Button
+                                size="small"
+                                danger
+                                type="text"
+                                icon={<DeleteOutlined />}
+                                onClick={() => setCustomTnaStages(customTnaStages.filter((_, i) => i !== idx))}
+                              />
+                            ),
+                          },
+                        ]}
+                      />
+                    )}
+
+                    <Space wrap>
+                      <Checkbox checked={saveTnaAsTemplate} onChange={(e) => setSaveTnaAsTemplate(e.target.checked)}>
+                        Save as reusable template in T&amp;A Stages Master
+                      </Checkbox>
+                      {saveTnaAsTemplate && (
+                        <Input
+                          size="small"
+                          style={{ width: 220 }}
+                          placeholder="Template name (e.g. WAP + Emb)"
+                          value={tnaTemplateName}
+                          onChange={(e) => setTnaTemplateName(e.target.value)}
+                        />
+                      )}
+                    </Space>
+                  </Space>
+                )}
+              </Card>
+            </Col>
+          </Row>
         </Form>
       </Modal>
 

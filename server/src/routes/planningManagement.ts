@@ -5,7 +5,7 @@ import { OperationBreakdown } from '../models/OperationBreakdown';
 import { ThreadConsumption } from '../models/ThreadConsumption';
 import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
 import { PlanVersion } from '../models/PlanVersion';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
 
 const router = Router();
@@ -16,11 +16,76 @@ function getDb() {
   return db;
 }
 
+// Live Order Custom T&A Tracker (powers T&A Module with dynamic date variance!)
+router.get('/tna-tracker', requireAuth, async (req, res) => {
+  try {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const dayDiff = (a: string, b: string) => {
+      const t1 = new Date(`${a}T00:00:00Z`).getTime();
+      const t2 = new Date(`${b}T00:00:00Z`).getTime();
+      return Math.round((t2 - t1) / 86400000);
+    };
+
+    const profiles = await OrderPlanningProfile.find({
+      hasCustomTna: true,
+      ...tenantScope(req),
+    })
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    const items = profiles
+      .filter((p: any) => Array.isArray(p.customTnaStages) && p.customTnaStages.length > 0)
+      .map((p: any) => {
+        const stages = (p.customTnaStages || []).map((s: any) => {
+          const planned = s.plannedReceiveDate || '';
+          const actual = s.actualReceiveDate || '';
+          const compare = actual || (planned && planned < todayIso ? todayIso : '');
+          const delayDays = planned && compare ? dayDiff(planned, compare) : 0;
+          const isOverdue =
+            s.status === 'Not Received' ||
+            (s.status !== 'Received' && Boolean(planned) && planned < todayIso);
+          return {
+            ...s,
+            delayDays,
+            isOverdue,
+            computedLabel:
+              s.status === 'Received'
+                ? delayDays > 0
+                  ? `Received +${delayDays}d late`
+                  : delayDays < 0
+                  ? `Received ${Math.abs(delayDays)}d early`
+                  : 'Received On Time'
+                : s.status === 'Not Received'
+                ? `Not Received${delayDays > 0 ? ` (+${delayDays}d)` : ''}`
+                : isOverdue
+                ? `Delayed +${delayDays}d`
+                : 'On Track',
+          };
+        });
+        return {
+          _id: p._id,
+          orderId: p.orderId,
+          internalOrderNo: p.internalOrderNo,
+          buyerName: p.buyerName,
+          styleNo: p.styleNo,
+          styleName: p.styleName,
+          totalQuantity: p.totalQuantity,
+          shipmentDate: p.shipmentDate,
+          stages,
+        };
+      });
+
+    res.json(items);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // List all orders enriched with Planning Management status
 router.get('/orders', requireAuth, async (req, res) => {
   try {
     const { search, status, factoryId } = req.query;
-    const filter: Record<string, any> = { active: { $ne: false } };
+    const filter: Record<string, any> = { active: { $ne: false }, ...tenantScope(req) };
     if (factoryId) filter.factoryId = factoryId;
     if (search && String(search).trim()) {
       const rx = new RegExp(String(search).trim(), 'i');
@@ -42,9 +107,13 @@ router.get('/orders', requireAuth, async (req, res) => {
 
     let enriched = orders.map((o) => {
       const p = profileMap.get(String(o._id));
+      const hasCuttingPlan = Boolean(p?.cuttingPlan?.cuttingStartDate || p?.cuttingPlan?.plannedCuttingQty);
+      const hasSewingPlan = Boolean(p?.sewingPlan?.sewingLineId || p?.sewingPlan?.plannedStartDate);
       return {
         ...o,
         planningStatus: p ? p.status : 'Not Started',
+        hasCuttingPlan,
+        hasSewingPlan,
         planningProfile: p
           ? {
               _id: p._id,
@@ -63,7 +132,13 @@ router.get('/orders', requireAuth, async (req, res) => {
     });
 
     if (status && status !== 'All') {
-      enriched = enriched.filter((e) => e.planningStatus === status);
+      if (status === 'Cutting Saved') {
+        enriched = enriched.filter((e) => e.hasCuttingPlan);
+      } else if (status === 'Sewing Planned') {
+        enriched = enriched.filter((e) => e.hasSewingPlan);
+      } else {
+        enriched = enriched.filter((e) => e.planningStatus === status);
+      }
     }
 
     res.json(enriched);
@@ -283,13 +358,14 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
     }
 
     // Lookup helpers for manual customisation & Sewing Plan calculations
-    const [opLookup, mcLookup, cuttingTables, sewingLines, manpowerAll, machinesAll] = await Promise.all([
+    const [opLookup, mcLookup, cuttingTables, sewingLines, manpowerAll, machinesAll, tnaTemplates] = await Promise.all([
       getDb().collection('smvoperations').find({}).sort({ operationName: 1 }).toArray(),
       getDb().collection('smvmachines').find({}).sort({ name: 1 }).toArray(),
       getDb().collection('cuttingresources').find({ active: { $ne: false } }).sort({ resourceId: 1 }).toArray(),
       getDb().collection('sewinglines').find({ active: { $ne: false } }).sort({ lineCode: 1 }).toArray(),
       getDb().collection('manpowers').find({ active: { $ne: false } }).toArray(),
       getDb().collection('machines').find({ active: { $ne: false } }).toArray(),
+      getDb().collection('tastagetemplates').find({}).sort({ updatedAt: -1 }).toArray(),
     ]);
 
     const manpowerSummary = {
@@ -335,6 +411,7 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
           specialAttachment: m.specialAttachment || '',
           status: m.status,
         })),
+        tnaTemplates,
       },
     });
   } catch (err: any) {
@@ -539,6 +616,103 @@ router.post(
         entityType: 'OrderPlanningProfile',
         entityId: String(saved._id),
         summary: `Saved Planning Sheet for ${order.internalOrderNo} (${finalCategory}/${finalComplexity}, SMV ${totalSmv} min) — synced to OB&TC Master`,
+      });
+
+      res.json(saved);
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
+// Save ONLY the Cutting Plan for an order (creates profile if not yet saved)
+router.post(
+  '/orders/:orderId/tna-stages',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner', 'Supervisor'),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      const { hasCustomTna = false, stages = [] } = req.body;
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      const nextWorkDay = (iso: string) => {
+        const dt = iso ? new Date(`${iso}T00:00:00Z`) : new Date();
+        dt.setUTCDate(dt.getUTCDate() + 1);
+        if (dt.getUTCDay() === 0) dt.setUTCDate(dt.getUTCDate() + 1);
+        return dt.toISOString().slice(0, 10);
+      };
+
+      const dayDiff = (a: string, b: string) => {
+        const t1 = new Date(`${a}T00:00:00Z`).getTime();
+        const t2 = new Date(`${b}T00:00:00Z`).getTime();
+        return Math.round((t2 - t1) / 86400000);
+      };
+
+      const cleanStages = (Array.isArray(stages) ? stages : [])
+        .filter((s: any) => String(s?.stageName || '').trim())
+        .map((s: any, idx: number) => {
+          const status = ['Pending', 'Sent', 'Received', 'Not Received'].includes(s.status) ? s.status : 'Pending';
+          const planned = s.plannedReceiveDate || '';
+          const actual = s.actualReceiveDate || '';
+          const compareDate = actual || (status === 'Not Received' ? todayIso : '');
+          const delayDays = planned && compareDate ? dayDiff(planned, compareDate) : 0;
+          const rescheduledDate =
+            status === 'Not Received'
+              ? s.rescheduledDate || nextWorkDay(planned || todayIso)
+              : s.rescheduledDate || '';
+
+          return {
+            stageId: s.stageId || `stage-${idx + 1}`,
+            stageName: String(s.stageName).trim(),
+            vendorName: String(s.vendorName || '').trim(),
+            sentDate: s.sentDate || '',
+            plannedReceiveDate: planned,
+            actualReceiveDate: actual,
+            status,
+            remarks: String(s.remarks || '').trim(),
+            rescheduledDate,
+            delayDays,
+          };
+        });
+
+      const saved = await OrderPlanningProfile.findOneAndUpdate(
+        { orderId: order._id },
+        {
+          $set: {
+            tenantId: getTenantId(req),
+            hasCustomTna: Boolean(hasCustomTna),
+            customTnaStages: cleanStages,
+            savedBy: req.user!.name,
+            savedAt: new Date(),
+          },
+          $setOnInsert: {
+            internalOrderNo: order.internalOrderNo,
+            buyerName: order.buyerName,
+            buyerPoNo: order.buyerPoNo,
+            styleNo: order.styleNo,
+            styleName: order.styleDescription,
+            productCategory: order.productCategory,
+            complexity: order.complexity || 'Basic',
+            totalQuantity: order.totalQuantity,
+            shipmentDate: order.shipmentDate,
+            status: 'Draft',
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      await logAudit({
+        req,
+        action: 'UPDATE',
+        entityType: 'OrderPlanningProfile',
+        entityId: String(saved._id),
+        summary: `Updated Custom T&A Stages for ${order.internalOrderNo} (${cleanStages.length} stages)`,
       });
 
       res.json(saved);

@@ -18,6 +18,8 @@ import {
   Popconfirm,
   Spin,
   Typography,
+  Modal,
+  Switch,
   message,
 } from 'antd';
 import {
@@ -27,6 +29,7 @@ import {
   SaveOutlined,
   CopyOutlined,
   FolderOpenOutlined,
+  EyeOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
@@ -53,7 +56,12 @@ export const PlanningManagementPage: React.FC = () => {
   const [smvRows, setSmvRows] = useState<any[]>([]);
   const [operations, setOperations] = useState<any[]>([]);
   const [threadRows, setThreadRows] = useState<any[]>([]);
-  const [sheetTab, setSheetTab] = useState<'thread' | 'cutting' | 'sewing'>('thread');
+  const [sheetTab, setSheetTab] = useState<'thread' | 'cutting' | 'sewing' | 'tna'>('thread');
+  const [hasCustomTna, setHasCustomTna] = useState<boolean>(false);
+  const [customTnaStages, setCustomTnaStages] = useState<any[]>([]);
+  const [viewingTnaStage, setViewingTnaStage] = useState<any | null>(null);
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplName, setTplName] = useState('');
 
   // Helper: advance ISO date by 1 working day (skips Sunday)
   const nextWorkingDate = (iso: string): string => {
@@ -62,6 +70,20 @@ export const PlanningManagementPage: React.FC = () => {
     if (dt.getUTCDay() === 0) dt.setUTCDate(dt.getUTCDate() + 1);
     return dt.toISOString().slice(0, 10);
   };
+
+  // Helper: step ISO date backward by N working days (skips Sunday)
+  const subtractWorkingDays = (iso: string, days: number): string => {
+    const dt = iso ? new Date(`${iso}T00:00:00Z`) : new Date();
+    let remaining = Math.max(0, Math.round(days));
+    while (remaining > 0) {
+      dt.setUTCDate(dt.getUTCDate() - 1);
+      if (dt.getUTCDay() !== 0) remaining -= 1;
+    }
+    return dt.toISOString().slice(0, 10);
+  };
+
+  const [cuttingBufferDays, setCuttingBufferDays] = useState<number>(2);
+  const [cuttingDailyRate, setCuttingDailyRate] = useState<number>(1000);
 
   // Helper: carry forward shortfall (target - actual) onto next day automatically
   const runCarryForward = (rows: Array<{ date: string; target: number; actual: number }>, baseDaily: number) => {
@@ -245,6 +267,8 @@ export const PlanningManagementPage: React.FC = () => {
         setSmvRows(JSON.parse(JSON.stringify(res.savedProfile.smvRows || [])));
         setOperations(JSON.parse(JSON.stringify(res.savedProfile.operations || [])));
         setThreadRows(JSON.parse(JSON.stringify(res.savedProfile.threadRows || [])));
+        setHasCustomTna(Boolean(res.savedProfile.hasCustomTna));
+        setCustomTnaStages(JSON.parse(JSON.stringify(res.savedProfile.customTnaStages || [])));
         setClonedMeta({
           type: res.savedProfile.clonedFromType || 'custom',
           id: res.savedProfile.clonedFromId,
@@ -254,6 +278,8 @@ export const PlanningManagementPage: React.FC = () => {
         setSmvRows([]);
         setOperations([]);
         setThreadRows([]);
+        setHasCustomTna(false);
+        setCustomTnaStages([]);
         setClonedMeta({ type: 'custom' });
       }
     } catch (err: any) {
@@ -460,6 +486,80 @@ export const PlanningManagementPage: React.FC = () => {
     message.success(`Generated ${rows.length}-day sewing schedule (${sewDailyCapacity} pcs/day).`);
   };
 
+  // Pull-based Backward Scheduling: Generate Cutting Plan directly from Sewing Plan!
+  const generateCuttingFromSewing = () => {
+    const totalQty = activeOrder?.totalQuantity || 0;
+    if (!totalQty) {
+      message.warning('Order quantity is missing.');
+      return;
+    }
+    const sewingStart = sewingForm.plannedStartDate || sewingSchedule[0]?.date;
+    if (!sewingStart) {
+      message.warning('Please set Sewing Plan Start Date first (Tab 2 / Sewing Plan).');
+      return;
+    }
+    const selectedTable = cuttingTables.find((t: any) => t._id === cuttingForm.cuttingTableId);
+    const rate = Math.max(
+      1,
+      Number(cuttingDailyRate) || Number(selectedTable?.capacityPcsPerDay) || Number(sewDailyCapacity) || 1000
+    );
+    const cutStart = subtractWorkingDays(sewingStart, cuttingBufferDays);
+
+    let remaining = totalQty;
+    let dateStr = cutStart;
+    const rows: Array<{ date: string; plannedQty: number; actualQty: number }> = [];
+    while (remaining > 0 && rows.length < 180) {
+      const planned = Math.min(remaining, rate);
+      rows.push({ date: dateStr, plannedQty: planned, actualQty: 0 });
+      remaining -= planned;
+      dateStr = nextWorkingDate(dateStr);
+    }
+
+    setCuttingSchedule(rows);
+    setCuttingForm((prev) => ({
+      ...prev,
+      cuttingStartDate: rows[0]?.date || cutStart,
+      cuttingEndDate: rows[rows.length - 1]?.date || cutStart,
+      plannedCuttingQty: totalQty,
+    }));
+
+    const today = new Date().toISOString().slice(0, 10);
+    if (cutStart < today) {
+      message.warning(
+        `Cutting plan generated (${rows.length} days), but start date ${cutStart} is before today — shift Sewing Start later or expedite cutting!`
+      );
+    } else if (rate < sewDailyCapacity) {
+      message.warning(
+        `Cutting rate (${rate}/day) is lower than Sewing capacity (${sewDailyCapacity}/day) — risk of line starvation!`
+      );
+    } else {
+      message.success(
+        `Generated ${rows.length}-day Cutting Plan from Sewing Plan (${rows[0].date} → ${rows[rows.length - 1].date}, ${cuttingBufferDays}d buffer before sewing).`
+      );
+    }
+  };
+
+  const cuttingSafetyCheck = useMemo(() => {
+    const sewingStart = sewingForm.plannedStartDate || sewingSchedule[0]?.date;
+    if (!sewingStart || !cuttingForm.cuttingStartDate) return null;
+    const today = new Date().toISOString().slice(0, 10);
+    const issues: string[] = [];
+    if (cuttingForm.cuttingStartDate < today) {
+      issues.push(`Cutting Start (${cuttingForm.cuttingStartDate}) is before today (${today}).`);
+    }
+    if (cuttingForm.cuttingStartDate >= sewingStart) {
+      issues.push(`Cutting Start (${cuttingForm.cuttingStartDate}) is not ahead of Sewing Start (${sewingStart}).`);
+    }
+    if (sewDailyCapacity > 0 && cuttingDailyRate > 0 && cuttingDailyRate < sewDailyCapacity) {
+      issues.push(`Cutting rate (${cuttingDailyRate}/day) is below Sewing daily capacity (${sewDailyCapacity}/day) — line starvation risk!`);
+    }
+    return {
+      ok: issues.length === 0,
+      issues,
+      sewingStart,
+    };
+  }, [sewingForm.plannedStartDate, sewingSchedule, cuttingForm.cuttingStartDate, sewDailyCapacity, cuttingDailyRate]);
+
   const saveSewingMutation = useMutation({
     mutationFn: async () => {
       if (!selectedOrderId) return null;
@@ -486,6 +586,57 @@ export const PlanningManagementPage: React.FC = () => {
   });
 
   const suggestions: any[] = detailData?.suggestions || [];
+  const tnaTemplates: any[] = detailData?.lookups?.tnaTemplates || [];
+
+  const calcStageDelayDays = (stage: any): number => {
+    const planned = stage.plannedReceiveDate || '';
+    if (!planned) return 0;
+    const compare = stage.actualReceiveDate || (stage.status === 'Not Received' ? new Date().toISOString().slice(0, 10) : '');
+    if (!compare) return 0;
+    const t1 = new Date(`${planned}T00:00:00Z`).getTime();
+    const t2 = new Date(`${compare}T00:00:00Z`).getTime();
+    return Math.round((t2 - t1) / 86400000);
+  };
+
+  const saveTnaMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedOrderId) return null;
+      return (
+        await api.post(`/planning-management/orders/${selectedOrderId}/tna-stages`, {
+          hasCustomTna,
+          stages: customTnaStages,
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      message.success('Custom T&A Stages saved for this order!');
+      queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not save T&A stages'),
+  });
+
+  const saveTnaTemplateMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post('/uploaded-masters/tna-templates', {
+          templateName: tplName,
+          description: `Saved from ${activeOrder?.internalOrderNo || 'order'} (${activeOrder?.styleNo || ''})`,
+          stages: customTnaStages.map((s) => ({
+            stageName: s.stageName,
+            vendorName: s.vendorName || '',
+            defaultLeadDays: 2,
+          })),
+        })
+      ).data,
+    onSuccess: () => {
+      message.success(`Saved "${tplName}" to T&A Stages Master!`);
+      setSaveTplOpen(false);
+      setTplName('');
+      queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
+      queryClient.invalidateQueries({ queryKey: ['tna-templates'] });
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not save template'),
+  });
 
   return (
     <div>
@@ -500,37 +651,60 @@ export const PlanningManagementPage: React.FC = () => {
 
       {/* Filters */}
       <Card className="stat-card">
-        <Space style={{ marginBottom: 16 }} wrap>
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-            placeholder="Search order no, buyer, style..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 280 }}
-          />
-          <Select
-            value={statusFilter}
-            onChange={setStatusFilter}
-            style={{ width: 170 }}
-            options={[
-              { value: 'All', label: 'All Orders' },
-              { value: 'Not Started', label: 'Not Started' },
-              { value: 'Saved', label: 'Planning Saved' },
-            ]}
-          />
-        </Space>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+          <Space wrap>
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+              placeholder="Search order no, buyer, style..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ width: 260 }}
+            />
+            <Select
+              value={statusFilter}
+              onChange={setStatusFilter}
+              style={{ width: 190 }}
+              options={[
+                { value: 'All', label: 'All Orders' },
+                { value: 'Saved', label: 'OB Saved / Updated' },
+                { value: 'Not Started', label: 'OB Not Saved' },
+                { value: 'Cutting Saved', label: 'Cutting Plan Saved' },
+                { value: 'Sewing Planned', label: 'Sewing Planned' },
+              ]}
+            />
+          </Space>
+          <Space size={10} wrap style={{ fontSize: 12 }}>
+            <Tag style={{ background: '#F0FDF4', borderColor: '#BBF7D0', color: '#166534', margin: 0 }}>
+              OB + Sewing Planned
+            </Tag>
+            <Tag style={{ background: '#EFF6FF', borderColor: '#BFDBFE', color: '#1D4ED8', margin: 0 }}>
+              OB Saved / Updated
+            </Tag>
+            <Tag style={{ background: '#FFFBEB', borderColor: '#FDE68A', color: '#92400E', margin: 0 }}>
+              OB Not Saved
+            </Tag>
+          </Space>
+        </div>
 
         <Table
           loading={isLoading}
           rowKey="_id"
           dataSource={orders}
           pagination={{ pageSize: 12 }}
-          scroll={{ x: 960 }}
-          onRow={(record: any) => ({
-            onClick: () => openOrder(record),
-            style: { cursor: 'pointer' },
-          })}
+          scroll={{ x: 1080 }}
+          onRow={(record: any) => {
+            const bg =
+              record.planningStatus === 'Saved' && record.hasSewingPlan
+                ? '#F0FDF4'
+                : record.planningStatus === 'Saved'
+                ? '#EFF6FF'
+                : '#FFFBEB';
+            return {
+              onClick: () => openOrder(record),
+              style: { cursor: 'pointer', backgroundColor: bg },
+            };
+          }}
           columns={[
             {
               title: 'Order No',
@@ -571,14 +745,33 @@ export const PlanningManagementPage: React.FC = () => {
                 ),
             },
             {
-              title: 'Qty',
-              dataIndex: 'totalQuantity',
-              render: (v: number) => v?.toLocaleString(),
+              title: 'Season',
+              dataIndex: 'season',
+              width: 100,
+              render: (v: string) => (v ? <Tag color="purple">{v}</Tag> : '—'),
             },
             {
-              title: 'Planning Sheet',
+              title: 'Qty',
+              dataIndex: 'totalQuantity',
+              render: (v: number, r: any) => (
+                <div>
+                  <strong>{v?.toLocaleString()}</strong>
+                  {(r.colourSizeMatrix || []).length > 1 && (
+                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                      {r.colourSizeMatrix.map((c: any) => `${c.colour}: ${c.colourTotal}`).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              ),
+            },
+            {
+              title: 'OB Status',
               render: (_: any, r: any) => (
-                <StatusBadge status={r.planningStatus === 'Saved' ? 'Approved' : 'Pending'} />
+                <Space size={4} wrap>
+                  <StatusBadge status={r.planningStatus === 'Saved' ? 'Approved' : 'Pending'} />
+                  {r.hasSewingPlan && <Tag color="success" style={{ margin: 0, fontSize: 10 }}>Sew</Tag>}
+                  {r.hasCuttingPlan && <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>Cut</Tag>}
+                </Space>
               ),
             },
             {
@@ -1010,9 +1203,66 @@ export const PlanningManagementPage: React.FC = () => {
                   },
                   {
                     key: 'cutting',
-                    label: '2. Cutting Plan',
+                    label: '3. Cutting Plan (From Sewing)',
                     children: (
                       <Space direction="vertical" size={16} style={{ width: '100%' }}>
+                        {/* Pull-Based Backward Scheduling from Sewing Plan */}
+                        <Card
+                          size="small"
+                          title="Pull from Sewing Plan (Backward Schedule)"
+                          style={{ background: '#EFF6FF', borderColor: '#BFDBFE' }}
+                          extra={
+                            <Button type="primary" size="small" onClick={generateCuttingFromSewing}>
+                              Auto-Generate from Sewing Plan
+                            </Button>
+                          }
+                        >
+                          <Row gutter={[12, 10]} align="middle">
+                            <Col xs={12} md={6}>
+                              <div style={{ fontSize: 11, color: '#475569' }}>Sewing Start Date</div>
+                              <strong>{sewingForm.plannedStartDate || sewingSchedule[0]?.date || 'Set in Sewing Plan'}</strong>
+                            </Col>
+                            <Col xs={12} md={6}>
+                              <div style={{ fontSize: 11, color: '#475569' }}>Sewing Daily Capacity</div>
+                              <strong>{sewDailyCapacity > 0 ? `${sewDailyCapacity} pcs/day` : '—'}</strong>
+                            </Col>
+                            <Col xs={12} md={6}>
+                              <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Buffer Days (before sewing)</div>
+                              <InputNumber
+                                size="small"
+                                min={0}
+                                max={30}
+                                style={{ width: '100%' }}
+                                value={cuttingBufferDays}
+                                onChange={(v) => setCuttingBufferDays(Number(v) ?? 2)}
+                              />
+                            </Col>
+                            <Col xs={12} md={6}>
+                              <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Cutting Rate (pcs/day)</div>
+                              <InputNumber
+                                size="small"
+                                min={1}
+                                step={100}
+                                style={{ width: '100%' }}
+                                value={cuttingDailyRate}
+                                onChange={(v) => setCuttingDailyRate(Number(v) || 1000)}
+                              />
+                            </Col>
+                          </Row>
+                          {cuttingSafetyCheck && (
+                            <Alert
+                              style={{ marginTop: 10 }}
+                              showIcon
+                              type={cuttingSafetyCheck.ok ? 'success' : 'warning'}
+                              message={
+                                cuttingSafetyCheck.ok
+                                  ? `JIT Safe — Cutting (${cuttingForm.cuttingStartDate} → ${cuttingForm.cuttingEndDate}) feeds Sewing (${cuttingSafetyCheck.sewingStart}) with ${cuttingBufferDays} working-day buffer.`
+                                  : cuttingSafetyCheck.issues.join(' ')
+                              }
+                            />
+                          )}
+                        </Card>
+
                         {/* 1. Order Details (Auto-fetched) */}
                         <Card size="small" title="1. Order Details (Auto-Fetched)" style={{ background: '#F8FAFC' }}>
                           <Row gutter={[12, 10]} style={{ fontSize: 13 }}>
@@ -1297,7 +1547,7 @@ export const PlanningManagementPage: React.FC = () => {
                   },
                   {
                     key: 'sewing',
-                    label: '3. Sewing Plan',
+                    label: '2. Sewing Plan (Driver)',
                     children: (
                       <Space direction="vertical" size={16} style={{ width: '100%' }}>
                         {/* 1. Order Details */}
@@ -1610,12 +1860,310 @@ export const PlanningManagementPage: React.FC = () => {
                       </Space>
                     ),
                   },
+                  {
+                    key: 'tna',
+                    label: `4. Custom T&A / VAP (${hasCustomTna ? customTnaStages.length : 'Direct'})`,
+                    children: (
+                      <Space direction="vertical" size={14} style={{ width: '100%' }}>
+                        <Card size="small" style={{ background: '#F8FAFC' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                            <Space>
+                              <Switch checked={hasCustomTna} onChange={setHasCustomTna} />
+                              <strong>
+                                {hasCustomTna
+                                  ? 'Has Custom T&A / WAP / Embroidery / Wash Stages'
+                                  : 'Direct to Cutting (No WAP / Embroidery required)'}
+                              </strong>
+                            </Space>
+                            <Button
+                              type="primary"
+                              icon={<SaveOutlined />}
+                              loading={saveTnaMutation.isPending}
+                              onClick={() => saveTnaMutation.mutate()}
+                            >
+                              Save T&amp;A Stages
+                            </Button>
+                          </div>
+                        </Card>
+
+                        {!hasCustomTna ? (
+                          <Alert
+                            type="info"
+                            showIcon
+                            message="Direct to Cutting"
+                            description="This style does not require WAP, Print, Embroidery, or extra custom stages. Toggle the switch above if you want to add custom T&A stages."
+                          />
+                        ) : (
+                          <>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                              <Space wrap>
+                                <Select
+                                  placeholder="Load Template from T&A Master..."
+                                  style={{ width: 250 }}
+                                  allowClear
+                                  options={tnaTemplates.map((t: any) => ({
+                                    value: t._id,
+                                    label: `${t.templateName} (${(t.stages || []).length} stages)`,
+                                  }))}
+                                  onChange={(tplId) => {
+                                    const tpl = tnaTemplates.find((t: any) => t._id === tplId);
+                                    if (!tpl) return;
+                                    const today = new Date().toISOString().slice(0, 10);
+                                    setCustomTnaStages(
+                                      (tpl.stages || []).map((st: any, i: number) => ({
+                                        stageId: `tpl-${i + 1}-${Date.now()}`,
+                                        stageName: st.stageName,
+                                        vendorName: st.vendorName || '',
+                                        sentDate: today,
+                                        plannedReceiveDate: nextWorkingDate(today),
+                                        actualReceiveDate: '',
+                                        status: 'Pending',
+                                        remarks: '',
+                                        rescheduledDate: '',
+                                      }))
+                                    );
+                                    message.success(`Loaded template "${tpl.templateName}"`);
+                                  }}
+                                />
+                                <Button
+                                  icon={<PlusOutlined />}
+                                  onClick={() =>
+                                    setCustomTnaStages([
+                                      ...customTnaStages,
+                                      {
+                                        stageId: `stage-${Date.now()}`,
+                                        stageName: 'WAP / Print',
+                                        vendorName: '',
+                                        sentDate: new Date().toISOString().slice(0, 10),
+                                        plannedReceiveDate: nextWorkingDate(new Date().toISOString().slice(0, 10)),
+                                        actualReceiveDate: '',
+                                        status: 'Pending',
+                                        remarks: '',
+                                        rescheduledDate: '',
+                                      },
+                                    ])
+                                  }
+                                >
+                                  Add Stage
+                                </Button>
+                              </Space>
+                              <Button
+                                disabled={customTnaStages.length === 0}
+                                onClick={() => setSaveTplOpen(true)}
+                              >
+                                Save as Master Template
+                              </Button>
+                            </div>
+
+                            <Table
+                              size="small"
+                              pagination={false}
+                              scroll={{ x: 1080 }}
+                              rowKey={(r, i) => r.stageId || String(i)}
+                              dataSource={customTnaStages}
+                              locale={{ emptyText: <Empty description="Click 'Add Stage' or load a saved T&A Master template." /> }}
+                              columns={[
+                                { title: '#', width: 40, render: (_: any, __: any, i: number) => i + 1 },
+                                {
+                                  title: 'Stage',
+                                  width: 140,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Input
+                                      size="small"
+                                      value={r.stageName}
+                                      placeholder="WAP / Embroidery"
+                                      onChange={(e) => {
+                                        const n = [...customTnaStages];
+                                        n[idx] = { ...n[idx], stageName: e.target.value };
+                                        setCustomTnaStages(n);
+                                      }}
+                                    />
+                                  ),
+                                },
+                                {
+                                  title: 'Sent Date',
+                                  width: 132,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Input
+                                      size="small"
+                                      type="date"
+                                      value={r.sentDate}
+                                      onChange={(e) => {
+                                        const n = [...customTnaStages];
+                                        n[idx] = { ...n[idx], sentDate: e.target.value };
+                                        setCustomTnaStages(n);
+                                      }}
+                                    />
+                                  ),
+                                },
+                                {
+                                  title: 'Planned Receive',
+                                  width: 132,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Input
+                                      size="small"
+                                      type="date"
+                                      value={r.plannedReceiveDate}
+                                      onChange={(e) => {
+                                        const n = [...customTnaStages];
+                                        n[idx] = { ...n[idx], plannedReceiveDate: e.target.value };
+                                        setCustomTnaStages(n);
+                                      }}
+                                    />
+                                  ),
+                                },
+                                {
+                                  title: 'Actual Receive',
+                                  width: 132,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Input
+                                      size="small"
+                                      type="date"
+                                      value={r.actualReceiveDate}
+                                      onChange={(e) => {
+                                        const n = [...customTnaStages];
+                                        n[idx] = {
+                                          ...n[idx],
+                                          actualReceiveDate: e.target.value,
+                                          status: e.target.value ? 'Received' : n[idx].status,
+                                        };
+                                        setCustomTnaStages(n);
+                                      }}
+                                    />
+                                  ),
+                                },
+                                {
+                                  title: 'Status',
+                                  width: 128,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Select
+                                      size="small"
+                                      style={{ width: '100%' }}
+                                      value={r.status || 'Pending'}
+                                      options={[
+                                        { value: 'Pending', label: 'Pending' },
+                                        { value: 'Sent', label: 'Sent' },
+                                        { value: 'Received', label: 'Received' },
+                                        { value: 'Not Received', label: 'Not Received' },
+                                      ]}
+                                      onChange={(v) => {
+                                        const n = [...customTnaStages];
+                                        const nextDate =
+                                          v === 'Not Received'
+                                            ? nextWorkingDate(n[idx].plannedReceiveDate || new Date().toISOString().slice(0, 10))
+                                            : n[idx].rescheduledDate;
+                                        n[idx] = { ...n[idx], status: v, rescheduledDate: nextDate };
+                                        setCustomTnaStages(n);
+                                      }}
+                                    />
+                                  ),
+                                },
+                                {
+                                  title: 'vs Planned',
+                                  width: 90,
+                                  render: (_: any, r: any) => {
+                                    const d = calcStageDelayDays(r);
+                                    if (!r.plannedReceiveDate || (!r.actualReceiveDate && r.status !== 'Not Received')) return '—';
+                                    if (d > 0) return <Tag color="error">+{d}d late</Tag>;
+                                    if (d < 0) return <Tag color="blue">{d}d early</Tag>;
+                                    return <Tag color="success">On Time</Tag>;
+                                  },
+                                },
+                                {
+                                  title: 'Remarks / Next Day',
+                                  width: 180,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                                      <Input
+                                        size="small"
+                                        placeholder={r.status === 'Not Received' ? 'Why not received?' : 'Note...'}
+                                        status={r.status === 'Not Received' && !r.remarks ? 'warning' : undefined}
+                                        value={r.remarks}
+                                        onChange={(e) => {
+                                          const n = [...customTnaStages];
+                                          n[idx] = { ...n[idx], remarks: e.target.value };
+                                          setCustomTnaStages(n);
+                                        }}
+                                      />
+                                      {r.status === 'Not Received' && r.rescheduledDate && (
+                                        <Tag color="warning" style={{ margin: 0, fontSize: 10 }}>
+                                          Next: {r.rescheduledDate}
+                                        </Tag>
+                                      )}
+                                    </Space>
+                                  ),
+                                },
+                                {
+                                  title: '',
+                                  width: 78,
+                                  render: (_: any, r: any, idx: number) => (
+                                    <Space size={2}>
+                                      <Button size="small" type="text" icon={<EyeOutlined />} onClick={() => setViewingTnaStage(r)} />
+                                      <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setCustomTnaStages(customTnaStages.filter((_, i) => i !== idx))} />
+                                    </Space>
+                                  ),
+                                },
+                              ]}
+                            />
+                          </>
+                        )}
+                      </Space>
+                    ),
+                  },
                 ]}
               />
             </Card>
           </Space>
         )}
       </Drawer>
+
+      {/* Full Stage Details Popup */}
+      <Modal
+        title={`T&A Stage Details — ${viewingTnaStage?.stageName || ''}`}
+        open={Boolean(viewingTnaStage)}
+        onCancel={() => setViewingTnaStage(null)}
+        footer={<Button onClick={() => setViewingTnaStage(null)}>Close</Button>}
+        width={520}
+      >
+        {viewingTnaStage && (
+          <Row gutter={[12, 12]} style={{ fontSize: 13 }}>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Order / Style</div><strong>{activeOrder?.internalOrderNo} / {activeOrder?.styleNo}</strong></Col>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Status</div><Tag color={viewingTnaStage.status === 'Received' ? 'success' : viewingTnaStage.status === 'Not Received' ? 'error' : 'blue'}>{viewingTnaStage.status}</Tag></Col>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Sent Date</div><strong>{viewingTnaStage.sentDate || '—'}</strong></Col>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Planned Receive Date</div><strong>{viewingTnaStage.plannedReceiveDate || '—'}</strong></Col>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Actual Receive Date</div><strong>{viewingTnaStage.actualReceiveDate || 'Not yet received'}</strong></Col>
+            <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Days vs Planned</div><strong>{(() => { const d = calcStageDelayDays(viewingTnaStage); return d > 0 ? `+${d} days delayed` : d < 0 ? `${Math.abs(d)} days early` : 'On Time (0d)'; })()}</strong></Col>
+            {viewingTnaStage.rescheduledDate && (
+              <Col span={24}><Alert type="warning" showIcon message={`Rescheduled for Next Working Day: ${viewingTnaStage.rescheduledDate}`} /></Col>
+            )}
+            <Col span={24}><div style={{ color: '#64748B', fontSize: 11 }}>Remarks / Reason</div><div>{viewingTnaStage.remarks || 'No remarks entered.'}</div></Col>
+          </Row>
+        )}
+      </Modal>
+
+      {/* Save as T&A Master Template Modal */}
+      <Modal
+        title="Save T&A Stages Template to Master"
+        open={saveTplOpen}
+        onCancel={() => setSaveTplOpen(false)}
+        onOk={() => saveTnaTemplateMutation.mutate()}
+        okText="Save to Master"
+        confirmLoading={saveTnaTemplateMutation.isPending}
+      >
+        <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>Template Name</div>
+        <Input
+          placeholder="e.g. WAP + Embroidery Standard Route"
+          value={tplName}
+          onChange={(e) => setTplName(e.target.value)}
+        />
+        <div style={{ marginTop: 10 }}>
+          {customTnaStages.map((s, i) => (
+            <Tag key={i} color="blue" style={{ marginBottom: 4 }}>
+              {i + 1}. {s.stageName}
+            </Tag>
+          ))}
+        </div>
+      </Modal>
     </div>
   );
 };

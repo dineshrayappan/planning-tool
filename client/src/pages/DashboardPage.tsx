@@ -37,6 +37,12 @@ export const DashboardPage: React.FC = () => {
       (await api.get('/reports/dashboard', { params: { factoryId: selectedFactoryId || undefined } })).data,
   });
 
+  const { data: iotInsights } = useQuery({
+    queryKey: ['iot-insights-dashboard'],
+    refetchInterval: 5 * 60 * 1000,
+    queryFn: async () => (await api.get('/iot/insights')).data,
+  });
+
   const handleLoadDemoData = async () => {
     setSeeding(true);
     try {
@@ -85,6 +91,40 @@ export const DashboardPage: React.FC = () => {
           </Button>
         </Space>
       </div>
+
+      {(iotInsights?.stoppageAlerts?.length > 0 || iotInsights?.speedDropAlerts?.length > 0) && (
+        <Card
+          className="stat-card"
+          size="small"
+          style={{ marginBottom: 16, borderColor: '#FECDD3', background: '#FFF1F2' }}
+          title={
+            <Space>
+              <WarningOutlined style={{ color: '#E11D48' }} />
+              <span style={{ color: '#9F1239' }}>
+                Live Floor IoT Alerts ({(iotInsights.stoppageAlerts?.length || 0) + (iotInsights.speedDropAlerts?.length || 0)})
+              </span>
+            </Space>
+          }
+          extra={
+            <Button size="small" onClick={() => navigate('/actuals')}>
+              Open Live IoT
+            </Button>
+          }
+        >
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {(iotInsights.stoppageAlerts || []).map((a: any, i: number) => (
+              <Tag key={`d-stop-${i}`} color="error" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
+                <strong>STOPPAGE:</strong> {a.message}
+              </Tag>
+            ))}
+            {(iotInsights.speedDropAlerts || []).map((a: any, i: number) => (
+              <Tag key={`d-drop-${i}`} color="warning" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
+                <strong>SPEED DROP:</strong> {a.message}
+              </Tag>
+            ))}
+          </Space>
+        </Card>
+      )}
 
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={6}>
