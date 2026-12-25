@@ -53,7 +53,7 @@ export const PlanningManagementPage: React.FC = () => {
   const [smvRows, setSmvRows] = useState<any[]>([]);
   const [operations, setOperations] = useState<any[]>([]);
   const [threadRows, setThreadRows] = useState<any[]>([]);
-  const [sheetTab, setSheetTab] = useState<'smv' | 'ops' | 'thread' | 'cutting' | 'sewing'>('smv');
+  const [sheetTab, setSheetTab] = useState<'thread' | 'cutting' | 'sewing'>('thread');
 
   // Helper: advance ISO date by 1 working day (skips Sunday)
   const nextWorkingDate = (iso: string): string => {
@@ -161,7 +161,7 @@ export const PlanningManagementPage: React.FC = () => {
     setSelectedOrderId(order._id);
     setActiveCategory(order.productCategory || '');
     setActiveComplexity(order.complexity || '');
-    setSheetTab('smv');
+    setSheetTab('thread');
     try {
       const res = (
         await api.get(`/planning-management/orders/${order._id}`, {
@@ -320,9 +320,47 @@ export const PlanningManagementPage: React.FC = () => {
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save cutting plan'),
   });
 
-  const liveTotalSmv = useMemo(
-    () => Number(smvRows.reduce((s, r) => s + (Number(r.sam) || 0), 0).toFixed(2)),
-    [smvRows]
+  const manualWorkSet = new Set(['TABLE', 'I-TABLE', 'CHECKER']);
+
+  const liveTotalSmv = useMemo(() => {
+    const tSmv = threadRows.reduce((s, r) => s + (Number(r.smv) || 0), 0);
+    const sSmv = smvRows.reduce((s, r) => s + (Number(r.sam) || 0), 0);
+    return Number((tSmv > 0 ? tSmv : sSmv).toFixed(2));
+  }, [threadRows, smvRows]);
+
+  const liveMachineSmv = useMemo(
+    () =>
+      Number(
+        threadRows
+          .filter((r) => !manualWorkSet.has(String(r.machine || '').toUpperCase()))
+          .reduce((s, r) => s + (Number(r.smv) || 0), 0)
+          .toFixed(2)
+      ),
+    [threadRows]
+  );
+
+  const liveManualSmv = useMemo(
+    () =>
+      Number(
+        threadRows
+          .filter((r) => manualWorkSet.has(String(r.machine || '').toUpperCase()))
+          .reduce((s, r) => s + (Number(r.smv) || 0), 0)
+          .toFixed(2)
+      ),
+    [threadRows]
+  );
+
+  const liveAllocWs = useMemo(
+    () => Number(threadRows.reduce((s, r) => s + (Number(r.allocWs) || 0), 0).toFixed(1)),
+    [threadRows]
+  );
+
+  const liveAllocMc = useMemo(
+    () =>
+      threadRows
+        .filter((r) => !manualWorkSet.has(String(r.machine || '').toUpperCase()))
+        .reduce((s, r) => s + (Number(r.allocMc) || 0), 0),
+    [threadRows]
   );
 
   const liveTotalThread = useMemo(
@@ -448,8 +486,6 @@ export const PlanningManagementPage: React.FC = () => {
   });
 
   const suggestions: any[] = detailData?.suggestions || [];
-  const opLookup: any[] = detailData?.lookups?.operations || [];
-  const mcLookup: any[] = detailData?.lookups?.machines || [];
 
   return (
     <div>
@@ -457,7 +493,7 @@ export const PlanningManagementPage: React.FC = () => {
         <div>
           <h2>Planning Management</h2>
           <Typography.Text style={{ color: '#64748B' }}>
-            Every new order appears here automatically. Click an order to open its 3-tab planning sheet (Styles SMV, Operation Master, OB & Thread Consumption), clone matching previous orders or master styles, customise freely, and save for future suggestions.
+            Every new order appears here automatically. Click an order to open its clean 3-tab sheet: <strong>OB &amp; Thread Consumption</strong>, <strong>Cutting Plan</strong>, and <strong>Sewing Plan</strong>.
           </Typography.Text>
         </div>
       </div>
@@ -580,7 +616,7 @@ export const PlanningManagementPage: React.FC = () => {
         }
         open={Boolean(selectedOrderId)}
         onClose={() => setSelectedOrderId(null)}
-        width={1020}
+        width={1180}
         extra={
           <Button
             type="primary"
@@ -716,250 +752,27 @@ export const PlanningManagementPage: React.FC = () => {
               )}
             </div>
 
-            {/* 3 Editable Planning Management Tabs */}
+            {/* Clean 3-Tab Planning Management Sheet */}
             <Card size="small" style={{ borderRadius: 10 }}>
               <Tabs
                 activeKey={sheetTab}
                 onChange={(k) => setSheetTab(k as any)}
                 items={[
                   {
-                    key: 'smv',
-                    label: `1. Styles (SMV) (${smvRows.length})`,
-                    children: (
-                      <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Typography.Text style={{ fontSize: 13 }}>
-                            Total SMV: <strong>{liveTotalSmv} min</strong>
-                          </Typography.Text>
-                          <Button
-                            size="small"
-                            icon={<PlusOutlined />}
-                            onClick={() =>
-                              setSmvRows([
-                                ...smvRows,
-                                { sno: smvRows.length + 1, operationName: '', machine: '', sam: 0 },
-                              ])
-                            }
-                          >
-                            Add SMV Row
-                          </Button>
-                        </div>
-                        <Table
-                          size="small"
-                          pagination={false}
-                          rowKey={(_, i) => String(i)}
-                          dataSource={smvRows}
-                          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Clone a suggested style or click 'Add SMV Row'." /> }}
-                          columns={[
-                            { title: 'S.No', width: 55, render: (_: any, __: any, i: number) => i + 1 },
-                            {
-                              title: 'Operation Name',
-                              render: (_: any, r: any, idx: number) => (
-                                <Select
-                                  showSearch
-                                  allowClear
-                                  size="small"
-                                  style={{ width: '100%' }}
-                                  placeholder="Select or type"
-                                  value={r.operationName || undefined}
-                                  options={opLookup.map((o) => ({ value: o.operationName, label: o.operationName }))}
-                                  onSearch={(val) => {
-                                    const n = [...smvRows];
-                                    n[idx] = { ...n[idx], operationName: val };
-                                    setSmvRows(n);
-                                  }}
-                                  onChange={(val) => {
-                                    const m = opLookup.find((o) => o.operationName === val);
-                                    const n = [...smvRows];
-                                    n[idx] = { ...n[idx], operationName: val || '', machine: m?.machineName || n[idx].machine };
-                                    setSmvRows(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'Machine',
-                              width: 150,
-                              render: (_: any, r: any, idx: number) => (
-                                <Select
-                                  showSearch
-                                  allowClear
-                                  size="small"
-                                  style={{ width: '100%' }}
-                                  value={r.machine || undefined}
-                                  options={mcLookup.map((m) => ({ value: m.name, label: m.name }))}
-                                  onChange={(val) => {
-                                    const n = [...smvRows];
-                                    n[idx] = { ...n[idx], machine: val || '' };
-                                    setSmvRows(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'SAM (min)',
-                              width: 110,
-                              render: (_: any, r: any, idx: number) => (
-                                <InputNumber
-                                  size="small"
-                                  min={0}
-                                  step={0.05}
-                                  value={r.sam}
-                                  style={{ width: '100%' }}
-                                  onChange={(v) => {
-                                    const n = [...smvRows];
-                                    n[idx] = { ...n[idx], sam: Number(v) || 0 };
-                                    setSmvRows(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: '',
-                              width: 45,
-                              render: (_: any, __: any, idx: number) => (
-                                <Button
-                                  size="small"
-                                  danger
-                                  type="text"
-                                  icon={<DeleteOutlined />}
-                                  onClick={() => setSmvRows(smvRows.filter((_, i) => i !== idx))}
-                                />
-                              ),
-                            },
-                          ]}
-                        />
-                      </Space>
-                    ),
-                  },
-                  {
-                    key: 'ops',
-                    label: `2. Operation Master (${operations.length})`,
-                    children: (
-                      <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                          <Button
-                            size="small"
-                            icon={<PlusOutlined />}
-                            onClick={() =>
-                              setOperations([
-                                ...operations,
-                                {
-                                  sequence: operations.length + 1,
-                                  operationName: '',
-                                  machineName: '',
-                                  skillRequired: 'Intermediate',
-                                  stitchType: '',
-                                  workstations: 1,
-                                },
-                              ])
-                            }
-                          >
-                            Add Operation
-                          </Button>
-                        </div>
-                        <Table
-                          size="small"
-                          pagination={false}
-                          rowKey={(_, i) => String(i)}
-                          dataSource={operations}
-                          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Clone a suggested style or click 'Add Operation'." /> }}
-                          columns={[
-                            { title: 'Seq', width: 55, render: (_: any, __: any, i: number) => i + 1 },
-                            {
-                              title: 'Operation Name',
-                              render: (_: any, r: any, idx: number) => (
-                                <Input
-                                  size="small"
-                                  value={r.operationName}
-                                  onChange={(e) => {
-                                    const n = [...operations];
-                                    n[idx] = { ...n[idx], operationName: e.target.value };
-                                    setOperations(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'Machine',
-                              width: 140,
-                              render: (_: any, r: any, idx: number) => (
-                                <Input
-                                  size="small"
-                                  value={r.machineName}
-                                  onChange={(e) => {
-                                    const n = [...operations];
-                                    n[idx] = { ...n[idx], machineName: e.target.value };
-                                    setOperations(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'Skill',
-                              width: 120,
-                              render: (_: any, r: any, idx: number) => (
-                                <Select
-                                  size="small"
-                                  style={{ width: '100%' }}
-                                  value={r.skillRequired}
-                                  options={[
-                                    { value: 'Beginner' },
-                                    { value: 'Intermediate' },
-                                    { value: 'Advanced' },
-                                  ]}
-                                  onChange={(v) => {
-                                    const n = [...operations];
-                                    n[idx] = { ...n[idx], skillRequired: v };
-                                    setOperations(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'WS',
-                              width: 65,
-                              render: (_: any, r: any, idx: number) => (
-                                <InputNumber
-                                  size="small"
-                                  min={1}
-                                  value={r.workstations}
-                                  style={{ width: '100%' }}
-                                  onChange={(v) => {
-                                    const n = [...operations];
-                                    n[idx] = { ...n[idx], workstations: Number(v) || 1 };
-                                    setOperations(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: '',
-                              width: 45,
-                              render: (_: any, __: any, idx: number) => (
-                                <Button
-                                  size="small"
-                                  danger
-                                  type="text"
-                                  icon={<DeleteOutlined />}
-                                  onClick={() => setOperations(operations.filter((_, i) => i !== idx))}
-                                />
-                              ),
-                            },
-                          ]}
-                        />
-                      </Space>
-                    ),
-                  },
-                  {
                     key: 'thread',
-                    label: `3. OB & Thread Consumption (${threadRows.length})`,
+                    label: `1. OB & Thread Consumption (${threadRows.length})`,
                     children: (
                       <Space direction="vertical" size={10} style={{ width: '100%' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <Typography.Text style={{ fontSize: 13 }}>
-                            Total Thread / Garment: <strong>{liveTotalThread} m</strong>
-                          </Typography.Text>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                          <Space size={8} wrap>
+                            <Tag color="blue">Total SMV: <strong>{liveTotalSmv} min</strong></Tag>
+                            {liveMachineSmv > 0 && <Tag>M/C SMV: <strong>{liveMachineSmv}</strong></Tag>}
+                            {liveManualSmv > 0 && <Tag>Manual SMV: <strong>{liveManualSmv}</strong></Tag>}
+                            <Tag>Ops: <strong>{threadRows.length || operations.length || smvRows.length}</strong></Tag>
+                            {liveAllocWs > 0 && <Tag>Alloc W/S: <strong>{liveAllocWs}</strong></Tag>}
+                            {liveAllocMc > 0 && <Tag>Sewing MC: <strong>{liveAllocMc}</strong></Tag>}
+                            <Tag color="geekblue">Thread / Garment: <strong>{liveTotalThread} m</strong></Tag>
+                          </Space>
                           <Button
                             size="small"
                             icon={<PlusOutlined />}
@@ -968,35 +781,58 @@ export const PlanningManagementPage: React.FC = () => {
                                 ...threadRows,
                                 {
                                   sno: threadRows.length + 1,
+                                  stage: 'BEFORE PROCESS',
                                   operation: '',
-                                  machine: '',
+                                  machine: 'SNLS',
                                   seamCm: 0,
                                   freq: 1,
                                   smv: 0,
-                                  threadSpec: '',
-                                  threadColour: '',
+                                  allocWs: 1,
+                                  allocMc: 1,
+                                  threadSpec: 'B',
+                                  threadColour: 'Body',
                                   consumptionPerGarment: 0,
-                                  wastagePct: 5,
+                                  wastagePct: 25,
                                   unit: 'metres',
                                 },
                               ])
                             }
                           >
-                            Add Thread Row
+                            Add OB Row
                           </Button>
                         </div>
                         <Table
                           size="small"
                           pagination={false}
-                          scroll={{ x: 820 }}
+                          scroll={{ x: 1060 }}
                           rowKey={(_, i) => String(i)}
                           dataSource={threadRows}
-                          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Clone a suggested style or click 'Add Thread Row'." /> }}
+                          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Clone a suggested style or click 'Add OB Row'." /> }}
                           columns={[
-                            { title: 'S.No', width: 50, render: (_: any, __: any, i: number) => i + 1 },
+                            { title: 'S.No', width: 48, render: (_: any, __: any, i: number) => i + 1 },
+                            {
+                              title: 'Stage',
+                              width: 82,
+                              render: (_: any, r: any, idx: number) => (
+                                <Select
+                                  size="small"
+                                  style={{ width: '100%' }}
+                                  value={r.stage || 'BEFORE PROCESS'}
+                                  options={[
+                                    { value: 'BEFORE PROCESS', label: 'Before' },
+                                    { value: 'AFTER PROCESS', label: 'After' },
+                                  ]}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = { ...n[idx], stage: v };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
                             {
                               title: 'Operation',
-                              width: 160,
+                              width: 195,
                               render: (_: any, r: any, idx: number) => (
                                 <Input
                                   size="small"
@@ -1010,43 +846,124 @@ export const PlanningManagementPage: React.FC = () => {
                               ),
                             },
                             {
-                              title: 'Thread Spec',
-                              width: 140,
+                              title: 'Machine',
+                              width: 96,
                               render: (_: any, r: any, idx: number) => (
-                                <Input
+                                <Select
+                                  showSearch
                                   size="small"
-                                  value={r.threadSpec}
-                                  onChange={(e) => {
+                                  style={{ width: '100%' }}
+                                  value={r.machine || 'SNLS'}
+                                  options={['SNLS', '4TOL', '3TOL', '2TFL', '3TFL', '4TFL', '4TFL2', '5TFL', '6TFS', 'DNLS', 'ZIGZAG', 'BUTTON HOLE', 'BUTTON MC', 'TABLE', 'I-TABLE', 'CHECKER'].map((m) => ({ value: m, label: m }))}
+                                  onChange={(v) => {
                                     const n = [...threadRows];
-                                    n[idx] = { ...n[idx], threadSpec: e.target.value };
+                                    n[idx] = { ...n[idx], machine: v };
                                     setThreadRows(n);
                                   }}
                                 />
                               ),
                             },
                             {
-                              title: 'Colour',
-                              width: 110,
-                              render: (_: any, r: any, idx: number) => (
-                                <Input
-                                  size="small"
-                                  value={r.threadColour}
-                                  onChange={(e) => {
-                                    const n = [...threadRows];
-                                    n[idx] = { ...n[idx], threadColour: e.target.value };
-                                    setThreadRows(n);
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              title: 'Cons. / pc',
-                              width: 95,
+                              title: 'SMV',
+                              width: 72,
                               render: (_: any, r: any, idx: number) => (
                                 <InputNumber
                                   size="small"
                                   min={0}
-                                  value={r.consumptionPerGarment}
+                                  step={0.05}
+                                  value={r.smv ?? 0}
+                                  style={{ width: '100%' }}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = { ...n[idx], smv: Number(v) || 0 };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
+                            {
+                              title: 'Seam cm',
+                              width: 72,
+                              render: (_: any, r: any, idx: number) => (
+                                <InputNumber
+                                  size="small"
+                                  min={0}
+                                  value={r.seamCm ?? 0}
+                                  style={{ width: '100%' }}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = { ...n[idx], seamCm: Number(v) || 0 };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
+                            {
+                              title: 'W/S',
+                              width: 62,
+                              render: (_: any, r: any, idx: number) => (
+                                <InputNumber
+                                  size="small"
+                                  min={0}
+                                  step={0.5}
+                                  value={r.allocWs ?? 1}
+                                  style={{ width: '100%' }}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = { ...n[idx], allocWs: Number(v) || 0 };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
+                            {
+                              title: 'MC',
+                              width: 58,
+                              render: (_: any, r: any, idx: number) => (
+                                <InputNumber
+                                  size="small"
+                                  min={0}
+                                  value={r.allocMc ?? 1}
+                                  style={{ width: '100%' }}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = { ...n[idx], allocMc: Number(v) || 0 };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
+                            {
+                              title: 'Type',
+                              width: 64,
+                              render: (_: any, r: any, idx: number) => (
+                                <Select
+                                  size="small"
+                                  style={{ width: '100%' }}
+                                  value={r.threadSpec || '-'}
+                                  options={[{ value: 'B', label: 'B' }, { value: 'C', label: 'C' }, { value: '-', label: '-' }]}
+                                  onChange={(v) => {
+                                    const n = [...threadRows];
+                                    n[idx] = {
+                                      ...n[idx],
+                                      threadSpec: v,
+                                      threadColour: v === 'C' ? 'Contrast' : v === 'B' ? 'Body' : '-',
+                                    };
+                                    setThreadRows(n);
+                                  }}
+                                />
+                              ),
+                            },
+                            {
+                              title: 'Cons. (m)',
+                              width: 82,
+                              render: (_: any, r: any, idx: number) => (
+                                <InputNumber
+                                  size="small"
+                                  min={0}
+                                  step={0.1}
+                                  precision={2}
+                                  value={Number(r.consumptionPerGarment) || 0}
                                   style={{ width: '100%' }}
                                   onChange={(v) => {
                                     const n = [...threadRows];
@@ -1057,8 +974,8 @@ export const PlanningManagementPage: React.FC = () => {
                               ),
                             },
                             {
-                              title: 'Wastage %',
-                              width: 85,
+                              title: 'Wast.%',
+                              width: 68,
                               render: (_: any, r: any, idx: number) => (
                                 <InputNumber
                                   size="small"
@@ -1075,7 +992,7 @@ export const PlanningManagementPage: React.FC = () => {
                             },
                             {
                               title: '',
-                              width: 45,
+                              width: 40,
                               render: (_: any, __: any, idx: number) => (
                                 <Button
                                   size="small"
@@ -1093,7 +1010,7 @@ export const PlanningManagementPage: React.FC = () => {
                   },
                   {
                     key: 'cutting',
-                    label: '4. Cutting Plan',
+                    label: '2. Cutting Plan',
                     children: (
                       <Space direction="vertical" size={16} style={{ width: '100%' }}>
                         {/* 1. Order Details (Auto-fetched) */}
@@ -1380,7 +1297,7 @@ export const PlanningManagementPage: React.FC = () => {
                   },
                   {
                     key: 'sewing',
-                    label: '5. Sewing Plan',
+                    label: '3. Sewing Plan',
                     children: (
                       <Space direction="vertical" size={16} style={{ width: '100%' }}>
                         {/* 1. Order Details */}

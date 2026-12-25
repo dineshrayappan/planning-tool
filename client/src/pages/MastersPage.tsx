@@ -308,7 +308,8 @@ const MASTER_DEFS: MasterDef[] = [
 export const MastersPage: React.FC = () => {
   const { selectedFactoryId, user } = useAuth();
   const queryClient = useQueryClient();
-  const [sectionTab, setSectionTab] = useState<'smv' | 'operations' | 'ob-thread' | 'cap-mat' | 'factory'>('smv');
+  const [sectionTab, setSectionTab] = useState<'ob-thread' | 'factory-setup'>('ob-thread');
+  const [setupSubTab, setSetupSubTab] = useState<'factory' | 'smv' | 'operations' | 'cap-mat'>('factory');
   const [activeKey, setActiveKey] = useState('factories');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -437,7 +438,7 @@ export const MastersPage: React.FC = () => {
             Maintain operation standards, style SAM values, OB & thread consumption charts, and factory masters.
           </Typography.Text>
         </div>
-        {sectionTab === 'factory' && (
+        {sectionTab === 'factory-setup' && setupSubTab === 'factory' && (
           <Space wrap>
             <Button
               icon={<DownloadOutlined />}
@@ -460,71 +461,89 @@ export const MastersPage: React.FC = () => {
           activeKey={sectionTab}
           onChange={(k) => setSectionTab(k as any)}
           items={[
-            { key: 'smv', label: 'Styles (SMV Master)', children: <SmvMasterSection /> },
-            { key: 'operations', label: 'Operation Master', children: <OperationMasterSection /> },
-            { key: 'ob-thread', label: 'OB & Thread Consumption', children: <ObtcChartSection /> },
-            { key: 'cap-mat', label: 'Efficiency & Materials', children: <CapacityMaterialSection /> },
             {
-              key: 'factory',
-              label: 'All Factory Masters (10)',
+              key: 'ob-thread',
+              label: 'Style OB&TC Charts (Single Source)',
+              children: <ObtcChartSection />,
+            },
+            {
+              key: 'factory-setup',
+              label: 'Factory Setup (One-time)',
               children: (
-                <>
-                  <Tabs
-                    activeKey={activeKey}
-                    onChange={(k) => {
-                      setActiveKey(k);
-                      setSearch('');
-                    }}
-                    items={MASTER_DEFS.map((m) => ({ key: m.key, label: m.label }))}
-                  />
+                <Tabs
+                  type="card"
+                  size="small"
+                  activeKey={setupSubTab}
+                  onChange={(k) => setSetupSubTab(k as any)}
+                  items={[
+                    {
+                      key: 'factory',
+                      label: 'Lines, Machines, Manpower & Stock',
+                      children: (
+                        <>
+                          <Tabs
+                            activeKey={activeKey}
+                            onChange={(k) => {
+                              setActiveKey(k);
+                              setSearch('');
+                            }}
+                            items={MASTER_DEFS.map((m) => ({ key: m.key, label: m.label }))}
+                          />
 
-                  <Input
-                    allowClear
-                    prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-                    placeholder={`Search ${currentDef.label.toLowerCase()}...`}
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    style={{ width: 280, marginBottom: 16 }}
-                  />
+                          <Input
+                            allowClear
+                            prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+                            placeholder={`Search ${currentDef.label.toLowerCase()}...`}
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            style={{ width: 280, marginBottom: 16 }}
+                          />
 
-                  <Table
-                    loading={isLoading}
-                    rowKey="_id"
-                    dataSource={data}
-                    pagination={{ pageSize: 10 }}
-                    scroll={{ x: 900 }}
-                    columns={[
-                      ...currentDef.columns,
-                      {
-                        title: 'Action',
-                        width: canDeactivate ? (activeKey === 'operation-breakdowns' ? 230 : 160) : (activeKey === 'operation-breakdowns' ? 160 : 90),
-                        render: (_: any, r: any) => (
-                          <Space size={6}>
-                            {activeKey === 'operation-breakdowns' && (
-                              <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingStyle(r)}>
-                                Details
-                              </Button>
-                            )}
-                            <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>
-                              Edit
-                            </Button>
-                            {canDeactivate && (
-                              <Popconfirm
-                                title="Deactivate this record? Existing approved plans will not be changed."
-                                onConfirm={() => deactivateMutation.mutate(r._id)}
-                                okText="Deactivate"
-                              >
-                                <Button size="small" danger icon={<DeleteOutlined />}>
-                                  Off
-                                </Button>
-                              </Popconfirm>
-                            )}
-                          </Space>
-                        ),
-                      },
-                    ]}
-                  />
-                </>
+                          <Table
+                            loading={isLoading}
+                            rowKey="_id"
+                            dataSource={data}
+                            pagination={{ pageSize: 10 }}
+                            scroll={{ x: 900 }}
+                            columns={[
+                              ...currentDef.columns,
+                              {
+                                title: 'Action',
+                                width: canDeactivate ? (activeKey === 'operation-breakdowns' ? 230 : 160) : (activeKey === 'operation-breakdowns' ? 160 : 90),
+                                render: (_: any, r: any) => (
+                                  <Space size={6}>
+                                    {activeKey === 'operation-breakdowns' && (
+                                      <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingStyle(r)}>
+                                        Details
+                                      </Button>
+                                    )}
+                                    <Button size="small" icon={<EditOutlined />} onClick={() => openEditModal(r)}>
+                                      Edit
+                                    </Button>
+                                    {canDeactivate && (
+                                      <Popconfirm
+                                        title="Deactivate this record? Existing approved plans will not be changed."
+                                        onConfirm={() => deactivateMutation.mutate(r._id)}
+                                        okText="Deactivate"
+                                      >
+                                        <Button size="small" danger icon={<DeleteOutlined />}>
+                                          Off
+                                        </Button>
+                                      </Popconfirm>
+                                    )}
+                                  </Space>
+                                ),
+                              },
+                            ]}
+                          />
+                        </>
+                      ),
+                    },
+                    { key: 'smv', label: 'Legacy SMV Styles', children: <SmvMasterSection /> },
+                    { key: 'operations', label: 'Operation & Machine List', children: <OperationMasterSection /> },
+                    { key: 'cap-mat', label: 'Efficiency & Materials View', children: <CapacityMaterialSection /> },
+                  ]}
+                />
               ),
             },
           ]}

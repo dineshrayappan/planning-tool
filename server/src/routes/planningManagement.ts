@@ -89,6 +89,68 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
     const suggestions: any[] = [];
 
     if (category && complexity) {
+      // 0) Uploaded OB&TC Charts (obthreadcharts) — Primary Single Source of Truth!
+      const obCharts = await getDb()
+        .collection('obthreadcharts')
+        .find({ productCategory: category, complexity })
+        .sort({ updatedAt: -1 })
+        .toArray();
+
+      for (const ch of obCharts) {
+        const chRows = Array.isArray(ch.rows) ? ch.rows : [];
+        const smvRows = chRows.map((r: any, idx: number) => ({
+          sno: idx + 1,
+          operationName: r.operation || r.operationName || '',
+          machine: r.machine || '',
+          sam: Number(r.smv) || 0,
+        }));
+        const operations = chRows.map((r: any, idx: number) => ({
+          sequence: idx + 1,
+          operationName: r.operation || r.operationName || '',
+          machineName: r.machine || '',
+          skillRequired: 'Intermediate',
+          stitchType: r.type || '',
+          workstations: Number(r.allocWs) || 1,
+        }));
+        const threadRows = chRows.map((r: any, idx: number) => ({
+          sno: idx + 1,
+          stage: r.stage || 'BEFORE PROCESS',
+          operation: r.operation || r.operationName || '',
+          machine: r.machine || '-',
+          seamCm: Number(r.seamCm) || 0,
+          freq: Number(r.freq) || 1,
+          smv: Number(r.smv) || 0,
+          allocWs: Number(r.allocWs) || 0,
+          allocMc: Number(r.allocMc) || 0,
+          threadSpec: r.type || 'B',
+          threadColour: r.type === 'C' ? 'Contrast' : r.type === 'B' ? 'Body' : '-',
+          consumptionPerGarment: Number(
+            (Number(r.threadCm ? (Number(r.threadCm) / 100) * (Number(ch.allowanceFactor) || 1.25) : r.consumptionPerGarment) || 0).toFixed(2)
+          ),
+          wastagePct: 25,
+          unit: 'metres',
+        }));
+
+        suggestions.push({
+          sourceType: 'master',
+          sourceId: String(ch._id),
+          label: `${ch.styleNo} — ${ch.description || ch.buyer || 'OB&TC Chart'} (OB&TC Master)`,
+          styleNo: ch.styleNo,
+          styleName: ch.description || ch.styleNo,
+          productCategory: ch.productCategory,
+          complexity: ch.complexity,
+          totalSmv: Number(ch.totalSmv) || Number(smvRows.reduce((s: number, r: any) => s + r.sam, 0).toFixed(2)),
+          smvRows,
+          operations,
+          threadRows,
+          totalThreadPerGarment: Number(
+            ch.bodyTotalM !== undefined
+              ? (Number(ch.bodyTotalM) + Number(ch.contrastTotalM || 0)).toFixed(2)
+              : threadRows.reduce((s: number, r: any) => s + r.consumptionPerGarment, 0).toFixed(2)
+          ),
+        });
+      }
+
       // 1) Previous Saved Order Planning Profiles (highest priority — learns from every saved order!)
       const prevProfiles = await OrderPlanningProfile.find({
         productCategory: category,
@@ -384,12 +446,99 @@ router.post(
         { upsert: true, new: true }
       );
 
+      // Auto-sync saved Order's OB & Thread Consumption back into OB&TC Master (obthreadcharts)
+      // tagged with the exact Product Category & Complexity!
+      if (cleanThreads.length > 0 || cleanSmvRows.length > 0) {
+        const masterRows =
+          cleanThreads.length > 0
+            ? cleanThreads.map((t: any, idx: number) => ({
+                sno: idx + 1,
+                stage: (Array.isArray(threadRows) && threadRows[idx]?.stage) || 'BEFORE PROCESS',
+                operation: t.operation || cleanSmvRows[idx]?.operationName || '',
+                machine: t.machine || cleanSmvRows[idx]?.machine || 'SNLS',
+                seamCm: Number(t.seamCm) || 0,
+                freq: Number(t.freq) || 1,
+                type: t.threadSpec === 'C' || String(t.threadColour).toLowerCase() === 'contrast' ? 'C' : t.threadSpec === '-' ? '-' : 'B',
+                smv: Number(t.smv) || Number(cleanSmvRows[idx]?.sam) || 0,
+                attachment: '-',
+                allocWs: Number(Array.isArray(threadRows) ? threadRows[idx]?.allocWs : 1) || 1,
+                allocMc: Number(Array.isArray(threadRows) ? threadRows[idx]?.allocMc : 1) || 1,
+                consumptionPerGarment: Number(t.consumptionPerGarment) || 0,
+              }))
+            : cleanSmvRows.map((r: any, idx: number) => ({
+                sno: idx + 1,
+                stage: 'BEFORE PROCESS',
+                operation: r.operationName || '',
+                machine: r.machine || 'SNLS',
+                seamCm: 0,
+                freq: 1,
+                type: 'B',
+                smv: Number(r.sam) || 0,
+                attachment: '-',
+                allocWs: 1,
+                allocMc: 1,
+              }));
+
+        const manualSet = new Set(['TABLE', 'I-TABLE', 'CHECKER']);
+        const masterMcSmv = Number(
+          masterRows.filter((r: any) => !manualSet.has(String(r.machine).toUpperCase())).reduce((s: number, r: any) => s + (Number(r.smv) || 0), 0).toFixed(2)
+        );
+        const masterManSmv = Number(
+          masterRows.filter((r: any) => manualSet.has(String(r.machine).toUpperCase())).reduce((s: number, r: any) => s + (Number(r.smv) || 0), 0).toFixed(2)
+        );
+        const masterTotalSmv = Number((totalSmv || masterMcSmv + masterManSmv).toFixed(2));
+        const bodyTotalM = Number(
+          cleanThreads
+            .filter((t: any) => t.threadSpec !== 'C' && String(t.threadColour).toLowerCase() !== 'contrast')
+            .reduce((s: number, t: any) => s + (Number(t.consumptionPerGarment) || 0), 0)
+            .toFixed(2)
+        );
+        const contrastTotalM = Number(
+          cleanThreads
+            .filter((t: any) => t.threadSpec === 'C' || String(t.threadColour).toLowerCase() === 'contrast')
+            .reduce((s: number, t: any) => s + (Number(t.consumptionPerGarment) || 0), 0)
+            .toFixed(2)
+        );
+
+        await getDb().collection('obthreadcharts').updateOne(
+          { styleNo: order.styleNo, productCategory: finalCategory, complexity: finalComplexity },
+          {
+            $set: {
+              companyName: 'ESSTEE EXPORTS INDIA PVT,LTD',
+              description: order.styleDescription || order.styleNo,
+              buyer: order.buyerName || '',
+              styleNo: order.styleNo,
+              productCategory: finalCategory,
+              complexity: finalComplexity,
+              preparedOn: new Date().toISOString().slice(0, 10),
+              preparedBy: req.user!.name,
+              rows: masterRows,
+              totalSmv: masterTotalSmv,
+              machineSmv: masterMcSmv,
+              manualSmv: masterManSmv,
+              bodyTotalM,
+              contrastTotalM,
+              source: 'planning_management',
+              updatedAt: new Date(),
+            },
+            $setOnInsert: {
+              factory: 'UNIT 1',
+              workingMin: 600,
+              noOfOperators: 16,
+              allowanceFactor: 1.25,
+              createdAt: new Date(),
+            },
+          },
+          { upsert: true }
+        );
+      }
+
       await logAudit({
         req,
         action: 'SAVE_PLANNING_SHEET',
         entityType: 'OrderPlanningProfile',
         entityId: String(saved._id),
-        summary: `Saved Planning Sheet for ${order.internalOrderNo} (${finalCategory}/${finalComplexity}, SMV ${totalSmv} min) — now available as future suggestion`,
+        summary: `Saved Planning Sheet for ${order.internalOrderNo} (${finalCategory}/${finalComplexity}, SMV ${totalSmv} min) — synced to OB&TC Master`,
       });
 
       res.json(saved);

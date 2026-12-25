@@ -16,9 +16,17 @@ import {
   Typography,
   Empty,
   Alert,
+  Upload,
   message,
 } from 'antd';
-import { PlusOutlined, EyeOutlined, SearchOutlined, DeleteOutlined, SaveOutlined } from '@ant-design/icons';
+import {
+  PlusOutlined,
+  EyeOutlined,
+  SearchOutlined,
+  DeleteOutlined,
+  SaveOutlined,
+  UploadOutlined,
+} from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 
@@ -565,10 +573,53 @@ export const OperationMasterSection: React.FC = () => {
   );
 };
 
-/* ---------- 3. OB & Thread Consumption Chart (obthreadcharts) ---------- */
+/* ---------- 3. OB & Thread Consumption Chart (Exact ESSTEE OB&TC Excel Format!) ---------- */
+const THREAD_FACTORS: Record<string, { factor: number; needlePct: number; looperPct: number }> = {
+  '4TOL': { factor: 18, needlePct: 0.25, looperPct: 0.75 },
+  '3TOL': { factor: 15, needlePct: 0.20, looperPct: 0.80 },
+  '2TFL': { factor: 5.5, needlePct: 0.25, looperPct: 0.75 },
+  '3TFL': { factor: 18, needlePct: 0.30, looperPct: 0.70 },
+  '4TFL': { factor: 24, needlePct: 0.35, looperPct: 0.65 },
+  '4TFL1': { factor: 0, needlePct: 0, looperPct: 0 },
+  '4TFL2': { factor: 11, needlePct: 0.25, looperPct: 0.75 },
+  '5TFL': { factor: 28, needlePct: 0.30, looperPct: 0.70 },
+  '6TFS': { factor: 33, needlePct: 0.30, looperPct: 0.70 },
+  DNLS: { factor: 5, needlePct: 0.50, looperPct: 0.50 },
+  SNLS: { factor: 2.5, needlePct: 0.50, looperPct: 0.50 },
+  MNCS: { factor: 11, needlePct: 0, looperPct: 0 },
+  ZIGZAG: { factor: 7, needlePct: 0.50, looperPct: 0.50 },
+  'BUTTON HOLE': { factor: 50, needlePct: 1.0, looperPct: 0 },
+  'BUTTON MC': { factor: 40, needlePct: 1.0, looperPct: 0 },
+  TABLE: { factor: 0, needlePct: 0, looperPct: 0 },
+  'I-TABLE': { factor: 0, needlePct: 0, looperPct: 0 },
+  CHECKER: { factor: 0, needlePct: 0, looperPct: 0 },
+};
+
+const SEWING_MACHINE_LIST = ['SNLS', '4TOL', '3TOL', '3TFL', '5TFL', '4TFL', '6TFS', '4TFL1', 'BUTTON HOLE', 'BUTTON MC', '2TFL', 'ZIGZAG'];
+const MANUAL_WORK_LIST = ['TABLE', 'I-TABLE', 'CHECKER'];
+
 export const ObtcChartSection: React.FC = () => {
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
-  const [viewing, setViewing] = useState<any | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [chartId, setChartId] = useState<string | null>(null);
+  const [header, setHeader] = useState({
+    companyName: 'ESSTEE EXPORTS INDIA PVT,LTD',
+    description: '',
+    buyer: '',
+    styleNo: '',
+    productCategory: 'Men',
+    complexity: 'Basic',
+    factory: 'UNIT 1',
+    preparedOn: new Date().toISOString().slice(0, 10),
+    preparedBy: '',
+    workingMin: 600,
+    noOfOperators: 16,
+    allowanceFactor: 1.25,
+  });
+  const [uploadCategory, setUploadCategory] = useState<string>('Men');
+  const [uploadComplexity, setUploadComplexity] = useState<string>('Basic');
+  const [rows, setRows] = useState<any[]>([]);
 
   const { data = [], isLoading } = useQuery({
     queryKey: ['uploaded-ob-charts', search],
@@ -576,83 +627,519 @@ export const ObtcChartSection: React.FC = () => {
       (await api.get('/uploaded-masters/ob-charts', { params: { search: search || undefined } })).data,
   });
 
+  // Live Excel formula calculations!
+  const calc = (() => {
+    const manualSet = new Set(MANUAL_WORK_LIST);
+    const machineSmv = Number(
+      rows.filter((r) => !manualSet.has(String(r.machine || '').toUpperCase())).reduce((s, r) => s + (Number(r.smv) || 0), 0).toFixed(2)
+    );
+    const manualSmv = Number(
+      rows.filter((r) => manualSet.has(String(r.machine || '').toUpperCase())).reduce((s, r) => s + (Number(r.smv) || 0), 0).toFixed(2)
+    );
+    const totalSmv = Number((machineSmv + manualSmv).toFixed(2));
+    const workingMin = Number(header.workingMin) || 600;
+    const ops = Number(header.noOfOperators) || 1;
+    const allow = Number(header.allowanceFactor) || 1.25;
+
+    const target100 = machineSmv > 0 ? Math.round((ops * workingMin) / machineSmv) : 0;
+    const target70 = Math.round(target100 * 0.7);
+    const targetHr70 = Math.round(target70 / (workingMin / 60 || 10));
+
+    const computedRows = rows.map((r, idx) => {
+      const mKey = String(r.machine || '').toUpperCase();
+      const smv = Number(r.smv) || 0;
+      const seamCm = Number(r.seamCm) || 0;
+      const freq = Number(r.freq) || 1;
+      const allocWs = Number(r.allocWs) || 0;
+      const allocMc = Number(r.allocMc) || 0;
+      const tf = THREAD_FACTORS[mKey] || { factor: 0, needlePct: 0, looperPct: 0 };
+
+      const wsReqd = workingMin > 0 && smv > 0 ? Number(((target100 * smv) / workingMin).toFixed(1)) : 0;
+      const balHr = smv > 0 ? Math.round((60 / smv) * allocWs) : 0;
+      const diff = balHr - targetHr70;
+      const threadCm = Number((tf.factor * seamCm * freq).toFixed(2));
+      const needleCm = Number((threadCm * tf.needlePct).toFixed(2));
+      const looperCm = Number((threadCm * tf.looperPct).toFixed(2));
+
+      return { ...r, sno: idx + 1, wsReqd, tgtHr: targetHr70, balHr, diff, threadCm, needleCm, looperCm };
+    });
+
+    const needleTotalCm = Number(computedRows.reduce((s, r) => s + r.needleCm, 0).toFixed(2));
+    const looperTotalCm = Number(computedRows.reduce((s, r) => s + r.looperCm, 0).toFixed(2));
+    const totalConsumptionCm = Number((needleTotalCm + looperTotalCm).toFixed(2));
+    const consumptionMtrs = Number(((totalConsumptionCm / 100) * allow).toFixed(2));
+    const bodyTotalM = Number(
+      ((computedRows.filter((r) => String(r.type || 'B').toUpperCase() === 'B').reduce((s, r) => s + r.threadCm, 0) / 100) * allow).toFixed(2)
+    );
+    const contrastTotalM = Number(
+      ((computedRows.filter((r) => String(r.type || '').toUpperCase() === 'C').reduce((s, r) => s + r.threadCm, 0) / 100) * allow).toFixed(2)
+    );
+    const allocWsTotal = Number(computedRows.reduce((s, r) => s + (Number(r.allocWs) || 0), 0).toFixed(1));
+    const allocMcTotal = SEWING_MACHINE_LIST.reduce(
+      (sum, mc) => sum + computedRows.filter((r) => String(r.machine || '').toUpperCase() === mc).reduce((s, r) => s + (Number(r.allocMc) || 0), 0),
+      0
+    );
+
+    const sewingSummary = SEWING_MACHINE_LIST.map((mc, i) => {
+      const mRows = computedRows.filter((r) => String(r.machine || '').toUpperCase() === mc);
+      return {
+        sno: i + 1,
+        machine: mc,
+        allocMp: Number(mRows.reduce((s, r) => s + (Number(r.allocWs) || 0), 0).toFixed(2)),
+        allocMc: Number(mRows.reduce((s, r) => s + (Number(r.allocMc) || 0), 0).toFixed(2)),
+        sam: Number(mRows.reduce((s, r) => s + (Number(r.smv) || 0), 0).toFixed(2)),
+      };
+    });
+
+    const manualSummary = MANUAL_WORK_LIST.map((mw) => {
+      const mRows = computedRows.filter((r) => String(r.machine || '').toUpperCase() === mw);
+      return {
+        work: mw,
+        allocMp: Number(mRows.reduce((s, r) => s + (Number(r.allocWs) || 0), 0).toFixed(1)),
+        smv: Number(mRows.reduce((s, r) => s + (Number(r.smv) || 0), 0).toFixed(2)),
+      };
+    });
+
+    const sewingBalMin = computedRows
+      .filter((r) => !manualSet.has(String(r.machine || '').toUpperCase()) && r.balHr > 0)
+      .reduce((min, r) => Math.min(min, r.balHr), Infinity);
+    const balancedEffPct =
+      sewingBalMin < Infinity && ops * workingMin > 0
+        ? Math.round((sewingBalMin * (workingMin / 60) * machineSmv) / (ops * workingMin) * 100)
+        : 0;
+
+    return {
+      computedRows,
+      machineSmv,
+      manualSmv,
+      totalSmv,
+      target100,
+      target70,
+      targetHr70,
+      balancedEffPct,
+      needleTotalCm,
+      looperTotalCm,
+      totalConsumptionCm,
+      consumptionMtrs,
+      bodyTotalM,
+      contrastTotalM,
+      allocWsTotal,
+      allocMcTotal,
+      sewingSummary,
+      manualSummary,
+    };
+  })();
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const payload = {
+        ...header,
+        rows: calc.computedRows,
+        totalSmv: calc.totalSmv,
+        machineSmv: calc.machineSmv,
+        manualSmv: calc.manualSmv,
+        target100: calc.target100,
+        target70: calc.target70,
+        targetHr70: calc.targetHr70,
+        balancedEffPct: calc.balancedEffPct,
+        allocWsTotal: calc.allocWsTotal,
+        allocMcTotal: calc.allocMcTotal,
+        needleTotalCm: calc.needleTotalCm,
+        looperTotalCm: calc.looperTotalCm,
+        totalConsumptionCm: calc.totalConsumptionCm,
+        bodyTotalM: calc.bodyTotalM,
+        contrastTotalM: calc.contrastTotalM,
+      };
+      if (chartId) {
+        return (await api.put(`/uploaded-masters/ob-charts/${chartId}`, payload)).data;
+      }
+      return (await api.post('/uploaded-masters/ob-charts', payload)).data;
+    },
+    onSuccess: () => {
+      message.success('OB & Thread Consumption Chart saved!');
+      queryClient.invalidateQueries({ queryKey: ['uploaded-ob-charts'] });
+      setEditorOpen(false);
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not save OB&TC chart'),
+  });
+
+  const openNewChart = () => {
+    setChartId(null);
+    setHeader({
+      companyName: 'ESSTEE EXPORTS INDIA PVT,LTD',
+      description: '',
+      buyer: '',
+      styleNo: '',
+      productCategory: uploadCategory || 'Men',
+      complexity: uploadComplexity || 'Basic',
+      factory: 'UNIT 1',
+      preparedOn: new Date().toISOString().slice(0, 10),
+      preparedBy: '',
+      workingMin: 600,
+      noOfOperators: 16,
+      allowanceFactor: 1.25,
+    });
+    setRows([
+      { sno: 1, stage: 'BEFORE PROCESS', operation: '', machine: 'SNLS', seamCm: 0, freq: 1, type: 'B', smv: 0.35, attachment: '-', allocWs: 1, allocMc: 1 },
+    ]);
+    setEditorOpen(true);
+  };
+
+  const openExistingChart = (c: any) => {
+    setChartId(c._id);
+    setHeader({
+      companyName: c.companyName || 'ESSTEE EXPORTS INDIA PVT,LTD',
+      description: c.description || '',
+      buyer: c.buyer || '',
+      styleNo: c.styleNo || '',
+      productCategory: c.productCategory || 'Men',
+      complexity: c.complexity || 'Basic',
+      factory: c.factory || 'UNIT 1',
+      preparedOn: c.preparedOn || new Date().toISOString().slice(0, 10),
+      preparedBy: c.preparedBy || '',
+      workingMin: c.workingMin || 600,
+      noOfOperators: c.noOfOperators || 16,
+      allowanceFactor: c.allowanceFactor || 1.25,
+    });
+    setRows(JSON.parse(JSON.stringify(c.rows || [])));
+    setEditorOpen(true);
+  };
+
+  const addRow = (stage: 'BEFORE PROCESS' | 'AFTER PROCESS') => {
+    setRows([
+      ...rows,
+      { sno: rows.length + 1, stage, operation: '', machine: '4TOL', seamCm: 0, freq: 1, type: 'B', smv: 0.35, attachment: '-', allocWs: 1, allocMc: 1 },
+    ]);
+  };
+
+  const [uploadingExcel, setUploadingExcel] = useState(false);
+
+  const handleUploadExcel = async (file: File) => {
+    setUploadingExcel(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('productCategory', uploadCategory);
+      fd.append('complexity', uploadComplexity);
+      const res = await api.post('/uploaded-masters/ob-charts/import-excel', fd);
+      const { chart, importedRows, updated } = res.data;
+      message.success(
+        `${updated ? 'Updated' : 'Imported'} Style ${chart.styleNo} under ${uploadCategory} / ${uploadComplexity} (${importedRows} operations, ${chart.totalSmv} SMV)!`
+      );
+      queryClient.invalidateQueries({ queryKey: ['uploaded-ob-charts'] });
+      openExistingChart(chart);
+    } catch (err: any) {
+      message.error(err.response?.data?.error || 'Could not import OB&TC Excel file');
+    } finally {
+      setUploadingExcel(false);
+    }
+    return false;
+  };
+
   return (
     <Space direction="vertical" size={14} style={{ width: '100%' }}>
-      <Input
-        allowClear
-        prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-        placeholder="Search buyer, style no, description..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        style={{ width: 280 }}
+      <Alert
+        type="info"
+        showIcon
+        message="Single Source of Truth — Upload 1 OB&TC Excel (.xlsx)"
+        description="Upload your ESSTEE OB&TC Chart once to auto-extract Style info, Operation Sequence, SMV, Required Machines, Required Manpower, Line Targets, and Thread Consumption — no need to enter them separately!"
       />
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+        <Input
+          allowClear
+          prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+          placeholder="Search buyer, style no, description..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ width: 280 }}
+        />
+        <Space wrap>
+          <Select
+            style={{ width: 120 }}
+            value={uploadCategory}
+            onChange={setUploadCategory}
+            placeholder="Category"
+            options={[
+              { value: 'Kids', label: 'Kids' },
+              { value: 'Women', label: 'Women' },
+              { value: 'Men', label: 'Men' },
+              { value: 'Babies', label: 'Babies' },
+            ]}
+          />
+          <Select
+            style={{ width: 115 }}
+            value={uploadComplexity}
+            onChange={setUploadComplexity}
+            placeholder="Complexity"
+            options={[
+              { value: 'Basic', label: 'Basic' },
+              { value: 'Medium', label: 'Medium' },
+              { value: 'Hard', label: 'Hard' },
+            ]}
+          />
+          <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
+            <Button type="primary" icon={<UploadOutlined />} loading={uploadingExcel}>
+              Upload OB&amp;TC Excel (.xlsx)
+            </Button>
+          </Upload>
+          <Button icon={<PlusOutlined />} onClick={openNewChart}>
+            New OB&amp;TC Chart
+          </Button>
+        </Space>
+      </div>
+
       <Table
         loading={isLoading}
         rowKey="_id"
         dataSource={data}
-        locale={{ emptyText: <Empty description="No OB & Thread charts found in obthreadcharts." /> }}
+        locale={{ emptyText: <Empty description="No OB & Thread charts found. Click 'New OB&TC Chart' to create one." /> }}
         columns={[
           { title: 'Style No', dataIndex: 'styleNo', render: (v: string) => <strong>{v}</strong> },
+          {
+            title: 'Category',
+            dataIndex: 'productCategory',
+            width: 95,
+            render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '—'),
+          },
+          {
+            title: 'Complexity',
+            dataIndex: 'complexity',
+            width: 100,
+            render: (v: string) =>
+              v ? <Tag color={v === 'Hard' ? 'red' : v === 'Medium' ? 'orange' : 'green'}>{v}</Tag> : '—',
+          },
           { title: 'Buyer', dataIndex: 'buyer' },
           { title: 'Description', dataIndex: 'description' },
-          { title: 'Working Min', dataIndex: 'workingMin', width: 105 },
-          { title: 'Operators', dataIndex: 'noOfOperators', width: 95 },
-          { title: 'Total SMV', dataIndex: 'totalSmv', render: (v: number) => `${v ?? 0} min` },
-          { title: 'Thread (cm)', dataIndex: 'totalConsumptionCm', render: (v: number) => `${v ?? 0} cm` },
+          { title: 'Operators', dataIndex: 'noOfOperators', width: 90 },
+          { title: 'Working Min', dataIndex: 'workingMin', width: 100 },
+          { title: 'Total SMV', dataIndex: 'totalSmv', render: (v: number) => <strong>{v ?? 0} min</strong> },
+          { title: 'Target @70%', dataIndex: 'target70', width: 100 },
+          { title: 'Body (m)', dataIndex: 'bodyTotalM', render: (v: number) => `${v ?? 0} m` },
           { title: 'Prepared By', dataIndex: 'preparedBy' },
           {
             title: 'Action',
-            width: 100,
+            width: 120,
             render: (_: any, r: any) => (
-              <Button size="small" icon={<EyeOutlined />} onClick={() => setViewing(r)}>
-                Chart
+              <Button size="small" type="primary" ghost icon={<EyeOutlined />} onClick={() => openExistingChart(r)}>
+                Open Chart
               </Button>
             ),
           },
         ]}
       />
 
+      {/* Full ESSTEE OB&TC Excel Format Editor Modal */}
       <Modal
-        title={viewing ? `OB & Thread Chart — ${viewing.styleNo} (${viewing.buyer})` : 'OB & Thread Chart'}
-        open={Boolean(viewing)}
-        onCancel={() => setViewing(null)}
-        footer={null}
-        width={960}
+        title={`OPERATION BULLETIN & THREAD CONSUMPTION — ${header.companyName}`}
+        open={editorOpen}
+        onCancel={() => setEditorOpen(false)}
+        width={1240}
+        footer={[
+          <Button key="cancel" onClick={() => setEditorOpen(false)}>Close</Button>,
+          <Button key="save" type="primary" icon={<SaveOutlined />} loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+            Save OB&amp;TC Chart
+          </Button>,
+        ]}
       >
-        {viewing && (
-          <Space direction="vertical" size={14} style={{ width: '100%' }}>
-            <Space wrap>
-              <Tag color="blue">{viewing.description}</Tag>
-              <Tag>Factory: {viewing.factory}</Tag>
-              <Tag>Allowance: {viewing.allowanceFactor}</Tag>
-              <Tag>Target 100%: {viewing.target100}</Tag>
-              <Tag>Target 70%: {viewing.target70}</Tag>
-              <Tag>Needle: {viewing.needleTotalCm} cm</Tag>
-              <Tag>Looper: {viewing.looperTotalCm} cm</Tag>
-            </Space>
-            <Table
-              size="small"
-              pagination={false}
-              rowKey={(_, i) => String(i)}
-              dataSource={viewing.rows || []}
-              scroll={{ x: 800 }}
-              columns={[
-                { title: 'S.No', dataIndex: 'sno', width: 55 },
-                { title: 'Operation', dataIndex: 'operation', render: (v: string) => v || '—' },
-                { title: 'Machine', dataIndex: 'machine', width: 80 },
-                { title: 'Seam cm', dataIndex: 'seamCm', width: 75 },
-                { title: 'Freq', dataIndex: 'freq', width: 55 },
-                { title: 'SMV', dataIndex: 'smv', width: 65 },
-                { title: 'WS Req', dataIndex: 'wsReqd', width: 70 },
-                { title: 'Alloc WS', dataIndex: 'allocWs', width: 75 },
-                { title: 'Alloc MC', dataIndex: 'allocMc', width: 75 },
-                { title: 'Thread cm', dataIndex: 'threadCm', width: 85 },
-                { title: 'Needle cm', dataIndex: 'needleCm', width: 85 },
-                { title: 'Looper cm', dataIndex: 'looperCm', width: 85 },
-              ]}
-            />
+        <Space direction="vertical" size={14} style={{ width: '100%' }}>
+          {/* Top Summary Header Block (Matches Excel Rows 3–8) */}
+          <Row gutter={[12, 12]}>
+            <Col xs={24} lg={16}>
+              <Card size="small" style={{ background: '#F8FAFC' }}>
+                <Row gutter={[10, 8]}>
+                  <Col xs={12} md={8}><div style={{ fontSize: 11, color: '#64748B' }}>Description</div><Input size="small" value={header.description} onChange={(e) => setHeader({ ...header, description: e.target.value })} /></Col>
+                  <Col xs={12} md={5}><div style={{ fontSize: 11, color: '#64748B' }}>Buyer</div><Input size="small" value={header.buyer} onChange={(e) => setHeader({ ...header, buyer: e.target.value })} /></Col>
+                  <Col xs={12} md={5}><div style={{ fontSize: 11, color: '#64748B' }}>Style No</div><Input size="small" value={header.styleNo} onChange={(e) => setHeader({ ...header, styleNo: e.target.value })} /></Col>
+                  <Col xs={12} md={3}>
+                    <div style={{ fontSize: 11, color: '#64748B' }}>Category</div>
+                    <Select
+                      size="small"
+                      style={{ width: '100%' }}
+                      value={header.productCategory || undefined}
+                      onChange={(v) => setHeader({ ...header, productCategory: v })}
+                      options={[{ value: 'Kids' }, { value: 'Women' }, { value: 'Men' }, { value: 'Babies' }]}
+                    />
+                  </Col>
+                  <Col xs={12} md={3}>
+                    <div style={{ fontSize: 11, color: '#64748B' }}>Complexity</div>
+                    <Select
+                      size="small"
+                      style={{ width: '100%' }}
+                      value={header.complexity || undefined}
+                      onChange={(v) => setHeader({ ...header, complexity: v })}
+                      options={[{ value: 'Basic' }, { value: 'Medium' }, { value: 'Hard' }]}
+                    />
+                  </Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Factory</div><Input size="small" value={header.factory} onChange={(e) => setHeader({ ...header, factory: e.target.value })} /></Col>
+                  <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Working Min</div><InputNumber size="small" min={60} style={{ width: '100%' }} value={header.workingMin} onChange={(v) => setHeader({ ...header, workingMin: Number(v) || 600 })} /></Col>
+                  <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Operators</div><InputNumber size="small" min={1} style={{ width: '100%' }} value={header.noOfOperators} onChange={(v) => setHeader({ ...header, noOfOperators: Number(v) || 1 })} /></Col>
+                  <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Allow % Factor</div><InputNumber size="small" min={1} step={0.05} style={{ width: '100%' }} value={header.allowanceFactor} onChange={(v) => setHeader({ ...header, allowanceFactor: Number(v) || 1.25 })} /></Col>
+                  <Col xs={12} md={6}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared On</div><Input size="small" type="date" value={header.preparedOn} onChange={(e) => setHeader({ ...header, preparedOn: e.target.value })} /></Col>
+                  <Col xs={12} md={6}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared By</div><Input size="small" value={header.preparedBy} onChange={(e) => setHeader({ ...header, preparedBy: e.target.value })} /></Col>
+                </Row>
+                <Space wrap size={8} style={{ marginTop: 10 }}>
+                  <Tag color="blue">Total SMV: <strong>{calc.totalSmv}</strong></Tag>
+                  <Tag>M/C SMV: <strong>{calc.machineSmv}</strong></Tag>
+                  <Tag>Manual SMV: <strong>{calc.manualSmv}</strong></Tag>
+                  <Tag color="green">Target @100%: <strong>{calc.target100}</strong></Tag>
+                  <Tag color="geekblue">Target @70%: <strong>{calc.target70}</strong></Tag>
+                  <Tag>Target/hr: <strong>{calc.targetHr70}</strong></Tag>
+                  <Tag>W/S: <strong>{calc.allocWsTotal}</strong></Tag>
+                  <Tag>MC&apos;s: <strong>{calc.allocMcTotal}</strong></Tag>
+                  <Tag color="orange">Bal Eff%: <strong>{calc.balancedEffPct}%</strong></Tag>
+                </Space>
+              </Card>
+            </Col>
+            <Col xs={24} lg={8}>
+              <Card size="small" title="Thread Consumption Totals" style={{ background: '#EFF6FF', borderColor: '#BFDBFE' }}>
+                <Row gutter={[8, 6]} style={{ fontSize: 12 }}>
+                  <Col span={14}>Needle Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.needleTotalCm}</Col>
+                  <Col span={14}>Looper Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.looperTotalCm}</Col>
+                  <Col span={14}>Total Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.totalConsumptionCm}</Col>
+                  <Col span={14}>Total Consumption (mtrs)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700, color: '#1D4ED8' }}>{calc.consumptionMtrs} m</Col>
+                  <Col span={14}>Body Thread (B)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.bodyTotalM} m</Col>
+                  <Col span={14}>Contrast Thread (C)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.contrastTotalM} m</Col>
+                </Row>
+              </Card>
+            </Col>
+          </Row>
+
+          {/* Add Operation Buttons */}
+          <Space>
+            <Button size="small" icon={<PlusOutlined />} onClick={() => addRow('BEFORE PROCESS')}>+ Before Process Op</Button>
+            <Button size="small" icon={<PlusOutlined />} onClick={() => addRow('AFTER PROCESS')}>+ After Process Op</Button>
           </Space>
-        )}
+
+          {/* Main OB&TC Grid (Matches Excel Columns B–Q) */}
+          <Table
+            size="small"
+            pagination={false}
+            scroll={{ x: 1120 }}
+            rowKey={(_, i) => String(i)}
+            dataSource={calc.computedRows}
+            columns={[
+              { title: 'S.No', dataIndex: 'sno', width: 45 },
+              {
+                title: 'Stage',
+                width: 90,
+                render: (_: any, r: any, idx: number) => (
+                  <Select
+                    size="small"
+                    style={{ width: '100%' }}
+                    value={r.stage || 'BEFORE PROCESS'}
+                    options={[{ value: 'BEFORE PROCESS', label: 'Before' }, { value: 'AFTER PROCESS', label: 'After' }]}
+                    onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], stage: v }; setRows(n); }}
+                  />
+                ),
+              },
+              {
+                title: 'Operation',
+                width: 185,
+                render: (_: any, r: any, idx: number) => (
+                  <Input size="small" value={r.operation} onChange={(e) => { const n = [...rows]; n[idx] = { ...n[idx], operation: e.target.value }; setRows(n); }} />
+                ),
+              },
+              {
+                title: 'Machine',
+                width: 115,
+                render: (_: any, r: any, idx: number) => (
+                  <Select
+                    showSearch
+                    size="small"
+                    style={{ width: '100%' }}
+                    value={r.machine}
+                    options={Object.keys(THREAD_FACTORS).map((k) => ({ value: k, label: k }))}
+                    onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], machine: v }; setRows(n); }}
+                  />
+                ),
+              },
+              {
+                title: 'Seam cm',
+                width: 72,
+                render: (_: any, r: any, idx: number) => (
+                  <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.seamCm} onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], seamCm: Number(v) || 0 }; setRows(n); }} />
+                ),
+              },
+              {
+                title: 'Type',
+                width: 65,
+                render: (_: any, r: any, idx: number) => (
+                  <Select size="small" style={{ width: '100%' }} value={r.type || 'B'} options={[{ value: 'B' }, { value: 'C' }, { value: '-' }]} onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], type: v }; setRows(n); }} />
+                ),
+              },
+              {
+                title: 'SMV',
+                width: 68,
+                render: (_: any, r: any, idx: number) => (
+                  <InputNumber size="small" min={0} step={0.05} style={{ width: '100%' }} value={r.smv} onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], smv: Number(v) || 0 }; setRows(n); }} />
+                ),
+              },
+              { title: 'W/S Req', dataIndex: 'wsReqd', width: 64 },
+              {
+                title: 'Alloc W/S',
+                width: 72,
+                render: (_: any, r: any, idx: number) => (
+                  <InputNumber size="small" min={0} step={0.5} style={{ width: '100%' }} value={r.allocWs} onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], allocWs: Number(v) || 0 }; setRows(n); }} />
+                ),
+              },
+              {
+                title: 'Alloc MC',
+                width: 72,
+                render: (_: any, r: any, idx: number) => (
+                  <InputNumber size="small" min={0} style={{ width: '100%' }} value={r.allocMc} onChange={(v) => { const n = [...rows]; n[idx] = { ...n[idx], allocMc: Number(v) || 0 }; setRows(n); }} />
+                ),
+              },
+              { title: 'Bal/Hr', dataIndex: 'balHr', width: 62 },
+              { title: 'Diff', dataIndex: 'diff', width: 55, render: (v: number) => <span style={{ color: v >= 0 ? '#16A34A' : '#E11D48', fontWeight: 600 }}>{v}</span> },
+              { title: 'Factor', dataIndex: 'threadCm', width: 68 },
+              { title: 'Needle', dataIndex: 'needleCm', width: 68 },
+              { title: 'Looper', dataIndex: 'looperCm', width: 68 },
+              {
+                title: '',
+                width: 40,
+                render: (_: any, __: any, idx: number) => (
+                  <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setRows(rows.filter((_, i) => i !== idx))} />
+                ),
+              },
+            ]}
+          />
+
+          {/* Bottom Sewing Machines & Manual Work Summary (Matches Excel Rows 130–143) */}
+          <Row gutter={[16, 12]}>
+            <Col xs={24} md={14}>
+              <Card size="small" title={`Sewing Machines Summary (Total M/C: ${calc.allocMcTotal} · M/C SAM: ${calc.machineSmv})`}>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="machine"
+                  dataSource={calc.sewingSummary.filter((s) => s.allocMp > 0 || s.allocMc > 0 || s.sam > 0)}
+                  locale={{ emptyText: 'Add sewing machine rows above to see summary.' }}
+                  columns={[
+                    { title: 'Machine', dataIndex: 'machine' },
+                    { title: 'Allocated M/P', dataIndex: 'allocMp' },
+                    { title: 'Allocated MC', dataIndex: 'allocMc' },
+                    { title: 'M/C SAM', dataIndex: 'sam' },
+                  ]}
+                />
+              </Card>
+            </Col>
+            <Col xs={24} md={10}>
+              <Card size="small" title={`Manual Work Summary (Manual SAM: ${calc.manualSmv})`}>
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="work"
+                  dataSource={calc.manualSummary}
+                  columns={[
+                    { title: 'Manual Work', dataIndex: 'work' },
+                    { title: 'No. of M/P', dataIndex: 'allocMp' },
+                    { title: 'SMV', dataIndex: 'smv' },
+                  ]}
+                />
+              </Card>
+            </Col>
+          </Row>
+        </Space>
       </Modal>
     </Space>
   );
