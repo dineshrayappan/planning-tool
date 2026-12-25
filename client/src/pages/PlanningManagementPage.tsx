@@ -486,6 +486,49 @@ export const PlanningManagementPage: React.FC = () => {
     message.success(`Generated ${rows.length}-day sewing schedule (${sewDailyCapacity} pcs/day).`);
   };
 
+  // Auto-calculate VAP / Embroidery / Wash lead days from Custom T&A stages
+  const vapLeadDays = useMemo(() => {
+    if (!hasCustomTna || customTnaStages.length === 0) return 0;
+    return customTnaStages.reduce((sum, st) => {
+      if (st.sentDate && st.plannedReceiveDate) {
+        const t1 = new Date(`${st.sentDate}T00:00:00Z`).getTime();
+        const t2 = new Date(`${st.plannedReceiveDate}T00:00:00Z`).getTime();
+        const diff = Math.max(0, Math.round((t2 - t1) / 86400000));
+        return sum + (diff || 2);
+      }
+      return sum + 2;
+    }, 0);
+  }, [hasCustomTna, customTnaStages]);
+
+  const effectiveCuttingBuffer = Math.max(0, Number(cuttingBufferDays) || 0) + vapLeadDays;
+
+  // Shared helper: compute backward cutting schedule from sewing start date
+  const buildBackwardCutting = (sewingStart: string) => {
+    const totalQty = activeOrder?.totalQuantity || 0;
+    const selectedTable = cuttingTables.find((t: any) => t._id === cuttingForm.cuttingTableId);
+    const rate = Math.max(
+      1,
+      Number(cuttingDailyRate) || Number(selectedTable?.capacityPcsPerDay) || Number(sewDailyCapacity) || 1000
+    );
+    const cutStart = subtractWorkingDays(sewingStart, effectiveCuttingBuffer);
+    let remaining = totalQty;
+    let dateStr = cutStart;
+    const rows: Array<{ date: string; plannedQty: number; actualQty: number }> = [];
+    while (remaining > 0 && rows.length < 180) {
+      const planned = Math.min(remaining, rate);
+      rows.push({ date: dateStr, plannedQty: planned, actualQty: 0 });
+      remaining -= planned;
+      dateStr = nextWorkingDate(dateStr);
+    }
+    return {
+      rows,
+      rate,
+      cutStart: rows[0]?.date || cutStart,
+      cutEnd: rows[rows.length - 1]?.date || cutStart,
+      totalQty,
+    };
+  };
+
   // Pull-based Backward Scheduling: Generate Cutting Plan directly from Sewing Plan!
   const generateCuttingFromSewing = () => {
     const totalQty = activeOrder?.totalQuantity || 0;
@@ -498,28 +541,13 @@ export const PlanningManagementPage: React.FC = () => {
       message.warning('Please set Sewing Plan Start Date first (Tab 2 / Sewing Plan).');
       return;
     }
-    const selectedTable = cuttingTables.find((t: any) => t._id === cuttingForm.cuttingTableId);
-    const rate = Math.max(
-      1,
-      Number(cuttingDailyRate) || Number(selectedTable?.capacityPcsPerDay) || Number(sewDailyCapacity) || 1000
-    );
-    const cutStart = subtractWorkingDays(sewingStart, cuttingBufferDays);
-
-    let remaining = totalQty;
-    let dateStr = cutStart;
-    const rows: Array<{ date: string; plannedQty: number; actualQty: number }> = [];
-    while (remaining > 0 && rows.length < 180) {
-      const planned = Math.min(remaining, rate);
-      rows.push({ date: dateStr, plannedQty: planned, actualQty: 0 });
-      remaining -= planned;
-      dateStr = nextWorkingDate(dateStr);
-    }
+    const { rows, rate, cutStart, cutEnd } = buildBackwardCutting(sewingStart);
 
     setCuttingSchedule(rows);
     setCuttingForm((prev) => ({
       ...prev,
-      cuttingStartDate: rows[0]?.date || cutStart,
-      cuttingEndDate: rows[rows.length - 1]?.date || cutStart,
+      cuttingStartDate: cutStart,
+      cuttingEndDate: cutEnd,
       plannedCuttingQty: totalQty,
     }));
 
@@ -534,7 +562,7 @@ export const PlanningManagementPage: React.FC = () => {
       );
     } else {
       message.success(
-        `Generated ${rows.length}-day Cutting Plan from Sewing Plan (${rows[0].date} → ${rows[rows.length - 1].date}, ${cuttingBufferDays}d buffer before sewing).`
+        `Generated ${rows.length}-day Cutting Plan (${cutStart} → ${cutEnd}, ${effectiveCuttingBuffer}d total buffer${vapLeadDays > 0 ? ` incl. +${vapLeadDays}d VAP` : ''}).`
       );
     }
   };
@@ -576,8 +604,33 @@ export const PlanningManagementPage: React.FC = () => {
         })
       ).data;
     },
-    onSuccess: () => {
-      message.success('Sewing Plan saved & synced automatically to Visual Planner Studio (Gantt)!');
+    onSuccess: async () => {
+      const sewingStart = sewingForm.plannedStartDate || sewingSchedule[0]?.date;
+      const hasRecordedCuttingActuals = cuttingSchedule.some((r) => (Number(r.actualQty) || 0) > 0);
+      if (selectedOrderId && sewingStart && activeOrder?.totalQuantity && !hasRecordedCuttingActuals) {
+        try {
+          const { rows, cutStart, cutEnd, totalQty } = buildBackwardCutting(sewingStart);
+          const nextCutForm = {
+            ...cuttingForm,
+            cuttingStartDate: cutStart,
+            cuttingEndDate: cutEnd,
+            plannedCuttingQty: totalQty,
+          };
+          await api.post(`/planning-management/orders/${selectedOrderId}/cutting-plan`, {
+            ...nextCutForm,
+            schedule: rows,
+          });
+          setCuttingForm(nextCutForm);
+          setCuttingSchedule(rows);
+          message.success(
+            `Sewing Plan synced to Gantt & Cutting Plan auto-saved (${cutStart} → ${cutEnd}, ${effectiveCuttingBuffer}d buffer)!`
+          );
+        } catch {
+          message.success('Sewing Plan saved & synced automatically to Visual Planner Studio (Gantt)!');
+        }
+      } else {
+        message.success('Sewing Plan saved & synced automatically to Visual Planner Studio (Gantt)!');
+      }
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
       queryClient.invalidateQueries({ queryKey: ['plans'] });
@@ -1256,7 +1309,7 @@ export const PlanningManagementPage: React.FC = () => {
                               type={cuttingSafetyCheck.ok ? 'success' : 'warning'}
                               message={
                                 cuttingSafetyCheck.ok
-                                  ? `JIT Safe — Cutting (${cuttingForm.cuttingStartDate} → ${cuttingForm.cuttingEndDate}) feeds Sewing (${cuttingSafetyCheck.sewingStart}) with ${cuttingBufferDays} working-day buffer.`
+                                  ? `JIT Safe — Cutting (${cuttingForm.cuttingStartDate} → ${cuttingForm.cuttingEndDate}) feeds Sewing (${cuttingSafetyCheck.sewingStart}) with ${effectiveCuttingBuffer} working-day buffer${vapLeadDays > 0 ? ` (2d/custom + ${vapLeadDays}d VAP/Embroidery)` : ''}.`
                                   : cuttingSafetyCheck.issues.join(' ')
                               }
                             />
