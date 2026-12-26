@@ -229,7 +229,10 @@ router.post(
           0
         );
         if (matrixTotal !== Number(payload.totalQuantity)) {
-          warnings.push(`Colour/size matrix sum (${matrixTotal}) differs from total quantity (${payload.totalQuantity})`);
+          res.status(400).json({
+            error: `Colour-wise total (${matrixTotal}) must exactly match Order Quantity (${payload.totalQuantity}).`,
+          });
+          return;
         }
       }
       payload.reviewWarnings = warnings;
@@ -324,6 +327,18 @@ router.put(
   requireRole('Admin', 'PPC Manager', 'Planner'),
   async (req, res) => {
     try {
+      if (Array.isArray(req.body.colourSizeMatrix) && req.body.colourSizeMatrix.length > 0 && req.body.totalQuantity !== undefined) {
+        const matrixTotal = req.body.colourSizeMatrix.reduce(
+          (sum: number, c: any) => sum + (Number(c.colourTotal) || 0),
+          0
+        );
+        if (matrixTotal !== Number(req.body.totalQuantity)) {
+          res.status(400).json({
+            error: `Colour-wise total (${matrixTotal}) must exactly match Order Quantity (${req.body.totalQuantity}).`,
+          });
+          return;
+        }
+      }
       const updated = await Order.findByIdAndUpdate(req.params.id, req.body, {
         new: true,
         runValidators: true,

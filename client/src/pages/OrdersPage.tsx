@@ -19,6 +19,8 @@ import {
   Col,
   Switch,
   Checkbox,
+  Drawer,
+  Descriptions,
 } from 'antd';
 import {
   PlusOutlined,
@@ -27,6 +29,8 @@ import {
   CheckOutlined,
   SearchOutlined,
   DeleteOutlined,
+  EditOutlined,
+  EyeOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, downloadFile } from '../api';
@@ -39,10 +43,13 @@ export const OrdersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingOrder, setEditingOrder] = useState<any | null>(null);
+  const [viewingOrder, setViewingOrder] = useState<any | null>(null);
   const [extractedPreview, setExtractedPreview] = useState<any[] | null>(null);
   const [colourRows, setColourRows] = useState<Array<{ colour: string; qty: number }>>([
     { colour: 'Navy Blue', qty: 1000 },
   ]);
+  const [manualOrderQty, setManualOrderQty] = useState<number>(1000);
   const [hasCustomTna, setHasCustomTna] = useState(false);
   const [customTnaStages, setCustomTnaStages] = useState<
     Array<{ stageName: string; sentDate: string; plannedReceiveDate: string }>
@@ -78,13 +85,19 @@ export const OrdersPage: React.FC = () => {
   });
 
   const createMutation = useMutation({
-    mutationFn: (payload: any) => api.post('/orders', payload),
+    mutationFn: (payload: any) =>
+      editingOrder?._id
+        ? api.put(`/orders/${editingOrder._id}`, payload)
+        : api.post('/orders', payload),
     onSuccess: () => {
-      message.success('Order created');
+      message.success(editingOrder ? 'Order details updated' : 'Order created');
       queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       setCreateOpen(false);
+      setEditingOrder(null);
       form.resetFields();
       setColourRows([{ colour: 'Navy Blue', qty: 1000 }]);
+      setManualOrderQty(1000);
       setHasCustomTna(false);
       setCustomTnaStages([]);
       setSaveTnaAsTemplate(false);
@@ -92,8 +105,36 @@ export const OrdersPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['tna-templates'] });
       queryClient.invalidateQueries({ queryKey: ['tna-tracker'] });
     },
-    onError: (err: any) => message.error(err.response?.data?.error || 'Could not create order'),
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not save order'),
   });
+
+  const openEditOrder = (order: any) => {
+    setEditingOrder(order);
+    form.setFieldsValue({
+      buyerName: order.buyerName,
+      buyerPoNo: order.buyerPoNo,
+      styleNo: order.styleNo,
+      styleDescription: order.styleDescription,
+      productCategory: order.productCategory || 'Men',
+      complexity: order.complexity || 'Basic',
+      season: order.season || 'Spring',
+      factoryId: order.factoryId?._id || order.factoryId || factories[0]?._id,
+      fabricDetails: order.fabricDetails || '',
+      orderDate: order.orderDate,
+      requiredDeliveryDate: order.requiredDeliveryDate,
+      shipmentDate: order.shipmentDate,
+    });
+    const matrix = Array.isArray(order.colourSizeMatrix) && order.colourSizeMatrix.length > 0
+      ? order.colourSizeMatrix.map((c: any) => ({
+          colour: c.colour || 'Standard',
+          qty: Number(c.colourTotal) || 0,
+        }))
+      : [{ colour: 'Standard', qty: Number(order.totalQuantity) || 0 }];
+    setColourRows(matrix);
+    setManualOrderQty(Number(order.totalQuantity) || 0);
+    setHasCustomTna(false);
+    setCreateOpen(true);
+  };
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.post(`/orders/${id}/approve`),
@@ -150,7 +191,19 @@ export const OrdersPage: React.FC = () => {
           <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleExcelUpload}>
             <Button icon={<UploadOutlined />}>Upload Excel PO</Button>
           </Upload>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditingOrder(null);
+              form.resetFields();
+              setColourRows([{ colour: 'Navy Blue', qty: 1000 }]);
+              setManualOrderQty(1000);
+              setHasCustomTna(false);
+              setCustomTnaStages([]);
+              setCreateOpen(true);
+            }}
+          >
             New Order
           </Button>
         </Space>
@@ -187,7 +240,11 @@ export const OrdersPage: React.FC = () => {
           rowKey="_id"
           dataSource={orders}
           pagination={{ pageSize: 10 }}
-          scroll={{ x: 960 }}
+          scroll={{ x: 1020 }}
+          onRow={(record: any) => ({
+            onClick: () => setViewingOrder(record),
+            style: { cursor: 'pointer' },
+          })}
           columns={[
             { title: 'Order No', dataIndex: 'internalOrderNo', sorter: (a: any, b: any) => a.internalOrderNo.localeCompare(b.internalOrderNo), render: (v: any) => <Typography.Text strong>{v}</Typography.Text> },
             { title: 'Buyer / PO', render: (_: any, r: any) => <div><div>{r.buyerName}</div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{r.buyerPoNo}</Typography.Text></div> },
@@ -217,33 +274,135 @@ export const OrdersPage: React.FC = () => {
             { title: 'Status', dataIndex: 'status', render: (s) => <StatusBadge status={s} /> },
             {
               title: 'Action',
-              render: (_: any, r: any) =>
-                r.status === 'Draft Review' && canApprove ? (
-                  <Popconfirm
-                    title="Approve this order for production planning?"
-                    onConfirm={() => approveMutation.mutate(r._id)}
-                    okText="Approve"
-                  >
-                    <Button type="primary" size="small" icon={<CheckOutlined />}>
-                      Approve
-                    </Button>
-                  </Popconfirm>
-                ) : (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {r.approvedBy ? `Approved by ${r.approvedBy}` : '—'}
-                  </Typography.Text>
-                ),
+              width: 240,
+              render: (_: any, r: any) => (
+                <Space size={6} onClick={(e) => e.stopPropagation()}>
+                  <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingOrder(r)}>
+                    Details
+                  </Button>
+                  <Button size="small" icon={<EditOutlined />} onClick={() => openEditOrder(r)}>
+                    Edit
+                  </Button>
+                  {r.status === 'Draft Review' && canApprove ? (
+                    <Popconfirm
+                      title="Approve this order for production planning?"
+                      onConfirm={() => approveMutation.mutate(r._id)}
+                      okText="Approve"
+                    >
+                      <Button type="primary" size="small" icon={<CheckOutlined />}>
+                        Approve
+                      </Button>
+                    </Popconfirm>
+                  ) : null}
+                </Space>
+              ),
             },
           ]}
         />
       </Card>
 
+      {/* Full Order Details Drawer */}
+      <Drawer
+        title={viewingOrder ? `Order Details — ${viewingOrder.internalOrderNo}` : 'Order Details'}
+        open={Boolean(viewingOrder)}
+        onClose={() => setViewingOrder(null)}
+        width={640}
+        extra={
+          viewingOrder && (
+            <Button
+              type="primary"
+              icon={<EditOutlined />}
+              onClick={() => {
+                const o = viewingOrder;
+                setViewingOrder(null);
+                openEditOrder(o);
+              }}
+            >
+              Edit Order
+            </Button>
+          )
+        }
+      >
+        {viewingOrder && (
+          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+            <Descriptions bordered size="small" column={2}>
+              <Descriptions.Item label="Order No"><strong>{viewingOrder.internalOrderNo}</strong></Descriptions.Item>
+              <Descriptions.Item label="Status"><StatusBadge status={viewingOrder.status} /></Descriptions.Item>
+              <Descriptions.Item label="Buyer Name">{viewingOrder.buyerName}</Descriptions.Item>
+              <Descriptions.Item label="Buyer PO No">{viewingOrder.buyerPoNo}</Descriptions.Item>
+              <Descriptions.Item label="Style No"><strong>{viewingOrder.styleNo}</strong></Descriptions.Item>
+              <Descriptions.Item label="Style Description">{viewingOrder.styleDescription}</Descriptions.Item>
+              <Descriptions.Item label="Category"><Tag color="blue">{viewingOrder.productCategory || '—'}</Tag></Descriptions.Item>
+              <Descriptions.Item label="Complexity">
+                {viewingOrder.complexity ? (
+                  <Tag color={viewingOrder.complexity === 'Hard' ? 'red' : viewingOrder.complexity === 'Medium' ? 'orange' : 'green'}>
+                    {viewingOrder.complexity}
+                  </Tag>
+                ) : '—'}
+              </Descriptions.Item>
+              <Descriptions.Item label="Season">
+                {viewingOrder.season ? <Tag color="purple">{viewingOrder.season}</Tag> : '—'}
+              </Descriptions.Item>
+              <Descriptions.Item label="Factory">{viewingOrder.factoryId?.name || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Order Quantity">
+                <strong style={{ color: '#1D4ED8', fontSize: 14 }}>
+                  {Number(viewingOrder.totalQuantity || 0).toLocaleString()} pcs
+                </strong>
+              </Descriptions.Item>
+              <Descriptions.Item label="Fabric Details">{viewingOrder.fabricDetails || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Order Date">{viewingOrder.orderDate || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Delivery Date">{viewingOrder.requiredDeliveryDate || '—'}</Descriptions.Item>
+              <Descriptions.Item label="Shipment Date" span={2}>
+                <strong>{viewingOrder.shipmentDate || '—'}</strong>
+              </Descriptions.Item>
+            </Descriptions>
+
+            <Card
+              size="small"
+              title={
+                <Space>
+                  <span>Colour-wise Order Quantity</span>
+                  <Tag color="blue">Total: {Number(viewingOrder.totalQuantity || 0).toLocaleString()} pcs</Tag>
+                </Space>
+              }
+            >
+              <Table
+                size="small"
+                pagination={false}
+                rowKey={(_, i) => String(i)}
+                dataSource={viewingOrder.colourSizeMatrix || []}
+                columns={[
+                  { title: '#', width: 42, render: (_: any, __: any, i: number) => i + 1 },
+                  { title: 'Colour', dataIndex: 'colour', render: (v: string) => <strong>{v}</strong> },
+                  {
+                    title: 'Order Qty (pcs)',
+                    dataIndex: 'colourTotal',
+                    render: (v: number) => Number(v || 0).toLocaleString(),
+                  },
+                  {
+                    title: 'Share',
+                    width: 85,
+                    render: (_: any, r: any) =>
+                      viewingOrder.totalQuantity > 0
+                        ? `${Math.round(((Number(r.colourTotal) || 0) / viewingOrder.totalQuantity) * 100)}%`
+                        : '0%',
+                  },
+                ]}
+              />
+            </Card>
+          </Space>
+        )}
+      </Drawer>
+
       <Modal
-        title="Create New Buyer Order"
+        title={editingOrder ? `Edit Order Details — ${editingOrder.internalOrderNo}` : 'Create New Buyer Order'}
         open={createOpen}
-        onCancel={() => setCreateOpen(false)}
+        onCancel={() => {
+          setCreateOpen(false);
+          setEditingOrder(null);
+        }}
         onOk={() => form.submit()}
-        okText="Save as Draft Review"
+        okText={editingOrder ? 'Save Changes' : 'Save as Draft Review'}
         confirmLoading={createMutation.isPending}
         width={780}
       >
@@ -257,9 +416,23 @@ export const OrdersPage: React.FC = () => {
               return;
             }
             const computedTotal = validColours.reduce((s, c) => s + Number(c.qty), 0);
+            const targetQty = Number(manualOrderQty) || 0;
+            if (targetQty <= 0) {
+              message.error('Please enter Order Quantity (> 0).');
+              return;
+            }
+            if (computedTotal !== targetQty) {
+              const diff = targetQty - computedTotal;
+              message.error(
+                diff > 0
+                  ? `Colour-wise total (${computedTotal.toLocaleString()}) is less than Order Quantity (${targetQty.toLocaleString()}). Add ${diff.toLocaleString()} pcs more.`
+                  : `Colour-wise total (${computedTotal.toLocaleString()}) exceeds Order Quantity (${targetQty.toLocaleString()}) by ${Math.abs(diff).toLocaleString()} pcs.`
+              );
+              return;
+            }
             createMutation.mutate({
               ...vals,
-              totalQuantity: computedTotal,
+              totalQuantity: targetQty,
               hasCustomTna,
               customTnaStages: hasCustomTna ? customTnaStages : [],
               saveTnaAsTemplate: hasCustomTna && saveTnaAsTemplate,
@@ -329,12 +502,24 @@ export const OrdersPage: React.FC = () => {
               </Form.Item>
             </Col>
 
-            <Col xs={24} sm={12}>
+            <Col xs={24} sm={8}>
               <Form.Item label="Factory" name="factoryId" initialValue={factories[0]?._id}>
                 <Select options={factories.map((f: any) => ({ value: f._id, label: f.name }))} />
               </Form.Item>
             </Col>
-            <Col xs={24} sm={12}>
+            <Col xs={24} sm={6}>
+              <Form.Item label="Order Quantity" required tooltip="Enter total order quantity manually; colour-wise quantities must equal this total">
+                <InputNumber
+                  min={1}
+                  value={manualOrderQty}
+                  onChange={(v) => setManualOrderQty(Number(v) || 0)}
+                  style={{ width: '100%', fontWeight: 700 }}
+                  addonAfter="pcs"
+                  placeholder="e.g. 5000"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={10}>
               <Form.Item label="Fabric Details" name="fabricDetails">
                 <Input placeholder="100% Cotton Pique 220 GSM" />
               </Form.Item>
@@ -345,9 +530,24 @@ export const OrdersPage: React.FC = () => {
               <Card
                 size="small"
                 title={
-                  <Space>
+                  <Space wrap>
                     <span>Colour-wise Order Quantity</span>
-                    <Tag color="blue">Total: <strong>{totalColourQty.toLocaleString()} pcs</strong></Tag>
+                    <Tag
+                      color={
+                        totalColourQty === manualOrderQty && manualOrderQty > 0
+                          ? 'success'
+                          : totalColourQty > manualOrderQty
+                          ? 'error'
+                          : 'warning'
+                      }
+                    >
+                      {totalColourQty.toLocaleString()} / {manualOrderQty.toLocaleString()} pcs
+                      {totalColourQty === manualOrderQty && manualOrderQty > 0
+                        ? ' ✓ Matched'
+                        : totalColourQty > manualOrderQty
+                        ? ` (Exceeds by ${(totalColourQty - manualOrderQty).toLocaleString()})`
+                        : ` (Remaining: ${(manualOrderQty - totalColourQty).toLocaleString()})`}
+                    </Tag>
                   </Space>
                 }
                 extra={

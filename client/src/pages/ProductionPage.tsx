@@ -15,6 +15,12 @@ import {
   Spin,
   message,
   Popconfirm,
+  Drawer,
+  Table,
+  Row,
+  Col,
+  Statistic,
+  Segmented,
 } from 'antd';
 import {
   SearchOutlined,
@@ -26,6 +32,8 @@ import {
   WarningOutlined,
   CheckCircleOutlined,
   CloseOutlined,
+  TableOutlined,
+  PrinterOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -98,6 +106,19 @@ export const ProductionPage: React.FC = () => {
   const [whatIfMode, setWhatIfMode] = useState(false);
   const [simExtraOps, setSimExtraOps] = useState(0);
   const [simOvertimeHrs, setSimOvertimeHrs] = useState(0);
+
+  // Quick View (Production Mirror Drawer) state
+  const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [quickViewFilter, setQuickViewFilter] = useState<'all' | 'active' | 'risk' | 'idle'>('all');
+  const [quickViewSearch, setQuickViewSearch] = useState('');
+
+  // Live Factovize IoT insights for Actual Output Today & Live Eff% inside Quick View
+  const { data: iotInsights } = useQuery({
+    queryKey: ['iot-insights-production'],
+    enabled: quickViewOpen,
+    refetchInterval: 5 * 60 * 1000,
+    queryFn: async () => (await api.get('/iot/insights')).data,
+  });
 
   // Connection #2 & #4: Cutting Dependency / Machine Fit warnings
   const [depWarn, setDepWarn] = useState<{
@@ -569,28 +590,38 @@ export const ProductionPage: React.FC = () => {
       {/* Connection #7: What-If Simulation Control Bar */}
       <Card className="stat-card" bodyStyle={{ padding: '12px 20px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
-          <Space size={10}>
+          <Space size={10} wrap>
             <Switch checked={whatIfMode} onChange={setWhatIfMode} />
             <Typography.Text strong style={{ fontSize: 13 }}>
               What-If Simulation Mode
             </Typography.Text>
             {whatIfMode && <Tag color="purple">LIVE PREVIEW — DB Untouched</Tag>}
           </Space>
-          {whatIfMode && (
-            <Space size={24} wrap>
-              <div style={{ width: 170 }}>
-                <div style={{ fontSize: 11, color: '#475569' }}>Extra Operators: <strong>+{simExtraOps} ops</strong></div>
-                <Slider min={0} max={15} value={simExtraOps} onChange={setSimExtraOps} style={{ margin: '4px 0' }} />
-              </div>
-              <div style={{ width: 170 }}>
-                <div style={{ fontSize: 11, color: '#475569' }}>Overtime: <strong>+{simOvertimeHrs} hr/day</strong></div>
-                <Slider min={0} max={4} step={0.5} value={simOvertimeHrs} onChange={setSimOvertimeHrs} style={{ margin: '4px 0' }} />
-              </div>
-              <Button size="small" onClick={() => { setSimExtraOps(0); setSimOvertimeHrs(0); }}>
-                Reset
-              </Button>
-            </Space>
-          )}
+          <Space size={12} wrap>
+            {whatIfMode && (
+              <Space size={24} wrap>
+                <div style={{ width: 170 }}>
+                  <div style={{ fontSize: 11, color: '#475569' }}>Extra Operators: <strong>+{simExtraOps} ops</strong></div>
+                  <Slider min={0} max={15} value={simExtraOps} onChange={setSimExtraOps} style={{ margin: '4px 0' }} />
+                </div>
+                <div style={{ width: 170 }}>
+                  <div style={{ fontSize: 11, color: '#475569' }}>Overtime: <strong>+{simOvertimeHrs} hr/day</strong></div>
+                  <Slider min={0} max={4} step={0.5} value={simOvertimeHrs} onChange={setSimOvertimeHrs} style={{ margin: '4px 0' }} />
+                </div>
+                <Button size="small" onClick={() => { setSimExtraOps(0); setSimOvertimeHrs(0); }}>
+                  Reset
+                </Button>
+              </Space>
+            )}
+            <Button
+              type="primary"
+              ghost
+              icon={<TableOutlined />}
+              onClick={() => setQuickViewOpen(true)}
+            >
+              Quick View
+            </Button>
+          </Space>
         </div>
         {whatIfMode && (
           <Alert
@@ -1254,6 +1285,312 @@ export const ProductionPage: React.FC = () => {
           </Space>
         )}
       </Modal>
+
+      {/* Option A: Full-Width Production Quick View Mirror Drawer */}
+      <Drawer
+        title={
+          <Space wrap>
+            <TableOutlined style={{ color: '#2563EB' }} />
+            <span>Production Quick View — Live Table Mirror</span>
+            {whatIfMode && <Tag color="purple">SIMULATED VIEW</Tag>}
+          </Space>
+        }
+        open={quickViewOpen}
+        onClose={() => setQuickViewOpen(false)}
+        width="92%"
+        extra={
+          <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+            Print
+          </Button>
+        }
+      >
+        {(() => {
+          const iotByLineNum = new Map<string, any>();
+          for (const li of iotInsights?.lineInsights || []) {
+            iotByLineNum.set(String(li.line).trim(), li);
+          }
+
+          const lineSummaries = lines.map((line: any) => {
+            const lineBars = scheduledBars
+              .filter((b) => String(b.sewingLineId) === String(line._id))
+              .sort((a, b) => a.startDate.localeCompare(b.startDate));
+            const numMatch = String(line.name || line.shortCode || '').match(/\d+/);
+            const lineNumKey = numMatch ? numMatch[0] : '';
+            const iot = iotByLineNum.get(lineNumKey) || null;
+
+            const totalQty = lineBars.reduce((s, b) => s + (Number(b.totalQuantity) || 0), 0);
+            const totalDays = lineBars.reduce((s, b) => s + (Number(b.durationDays) || 0), 0);
+            const startDate = lineBars[0]?.startDate || null;
+            const endDate =
+              lineBars.length > 0
+                ? [...lineBars].sort((a, b) => b.endDate.localeCompare(a.endDate))[0].endDate
+                : null;
+            const dailyCap = lineCaps[line._id] ?? line.dailyCapacity ?? 600;
+            const actualToday = iot ? Number(iot.actualPcs) || 0 : null;
+            const effToday = iot ? Number(iot.actualEffPct) || 0 : null;
+            const varianceToday = actualToday !== null ? actualToday - dailyCap : null;
+            const hasDelayed = lineBars.some((b) => b.status === 'delayed');
+            const hasTight = lineBars.some((b) => b.status === 'tight');
+            const lineStatus =
+              lineBars.length === 0
+                ? 'idle'
+                : hasDelayed
+                ? 'delayed'
+                : hasTight
+                ? 'tight'
+                : 'on-time';
+
+            return {
+              key: line._id,
+              lineId: line._id,
+              shortCode: line.shortCode || `L`,
+              lineName: line.name,
+              stylesCount: lineBars.length,
+              startDate,
+              endDate,
+              totalDays,
+              totalQty,
+              dailyCap,
+              actualToday,
+              effToday,
+              varianceToday,
+              projectedEod: iot?.projectedDayTotal ?? null,
+              lineStatus,
+              styles: lineBars,
+            };
+          });
+
+          const q = quickViewSearch.trim().toLowerCase();
+          const filteredRows = lineSummaries.filter((ls) => {
+            if (quickViewFilter === 'active' && ls.stylesCount === 0) return false;
+            if (quickViewFilter === 'risk' && ls.lineStatus !== 'delayed' && ls.lineStatus !== 'tight') return false;
+            if (quickViewFilter === 'idle' && ls.stylesCount > 0) return false;
+            if (!q) return true;
+            const hay = [
+              ls.lineName,
+              ls.shortCode,
+              ...ls.styles.map((s: any) => `${s.styleNo} ${s.internalOrderNo}`),
+            ]
+              .join(' ')
+              .toLowerCase();
+            return hay.includes(q);
+          });
+
+          const totalActiveLines = lineSummaries.filter((l) => l.stylesCount > 0).length;
+          const totalStylesPlanned = lineSummaries.reduce((s, l) => s + l.stylesCount, 0);
+          const totalPlannedQty = lineSummaries.reduce((s, l) => s + l.totalQty, 0);
+          const totalActualToday = iotInsights?.currentFloorTotal ?? lineSummaries.reduce((s, l) => s + (l.actualToday || 0), 0);
+          const floorAvgEff = iotInsights?.floorAvgEffPct ?? null;
+          const riskLinesCount = lineSummaries.filter((l) => l.lineStatus === 'delayed' || l.lineStatus === 'tight').length;
+
+          return (
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
+              {/* Top Mirror KPI Strip */}
+              <Row gutter={[12, 12]}>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Active Lines" value={totalActiveLines} suffix={`/ ${lines.length}`} valueStyle={{ fontSize: 18 }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Styles Planned" value={totalStylesPlanned} valueStyle={{ fontSize: 18, color: '#1E3A8A' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Total Order Qty" value={totalPlannedQty} valueStyle={{ fontSize: 18 }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#EFF6FF', borderColor: '#BFDBFE' }}>
+                    <Statistic title="Actual Today (IoT)" value={totalActualToday} suffix="pcs" valueStyle={{ fontSize: 18, color: '#1D4ED8' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F0FDF4', borderColor: '#BBF7D0' }}>
+                    <Statistic title="Live Floor Eff%" value={floorAvgEff !== null ? `${floorAvgEff}%` : '—'} valueStyle={{ fontSize: 18, color: '#15803D' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: riskLinesCount > 0 ? '#FFF1F2' : '#F8FAFC' }}>
+                    <Statistic title="At Risk / Delayed" value={riskLinesCount} valueStyle={{ fontSize: 18, color: riskLinesCount > 0 ? '#E11D48' : '#0F172A' }} />
+                  </Card>
+                </Col>
+              </Row>
+
+              {/* Toolbar */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+                  placeholder="Search line, style no, or order no..."
+                  value={quickViewSearch}
+                  onChange={(e) => setQuickViewSearch(e.target.value)}
+                  style={{ width: 280 }}
+                />
+                <Segmented
+                  value={quickViewFilter}
+                  onChange={(v) => setQuickViewFilter(v as any)}
+                  options={[
+                    { value: 'all', label: `All (${lineSummaries.length})` },
+                    { value: 'active', label: `Running (${totalActiveLines})` },
+                    { value: 'risk', label: `At Risk (${riskLinesCount})` },
+                    { value: 'idle', label: `Free (${lineSummaries.length - totalActiveLines})` },
+                  ]}
+                />
+              </div>
+
+              {/* Expandable Line-by-Line Mirror Table */}
+              <Table
+                size="small"
+                bordered
+                pagination={{ pageSize: 20 }}
+                dataSource={filteredRows}
+                scroll={{ x: 1060 }}
+                expandable={{
+                  rowExpandable: (record) => record.styles.length > 0,
+                  expandedRowRender: (record) => (
+                    <Table
+                      size="small"
+                      pagination={false}
+                      rowKey={(s: any) => s.barKey || s.orderId}
+                      dataSource={record.styles}
+                      columns={[
+                        {
+                          title: 'Style No',
+                          render: (_: any, s: any) => (
+                            <Space size={6}>
+                              <span
+                                style={{
+                                  width: 10,
+                                  height: 10,
+                                  borderRadius: 3,
+                                  background: getStyleDarkColor(s.styleNo || s.internalOrderNo),
+                                  display: 'inline-block',
+                                }}
+                              />
+                              <strong>{s.splitLabel ? `[${s.splitLabel}] ` : ''}{s.styleNo}</strong>
+                            </Space>
+                          ),
+                        },
+                        { title: 'Order No', dataIndex: 'internalOrderNo' },
+                        { title: 'Start → End', render: (_: any, s: any) => `${s.startDate} → ${s.endDate}` },
+                        { title: 'Days', dataIndex: 'durationDays', render: (v: number) => `${v}d` },
+                        { title: 'Order Qty', dataIndex: 'totalQuantity', render: (v: number) => v.toLocaleString() },
+                        { title: 'Daily Cap', dataIndex: 'dailyCapacity', render: (v: number) => `${v}/day` },
+                        {
+                          title: 'Extended',
+                          dataIndex: 'extendedDays',
+                          render: (v: number) => (v > 0 ? <Tag color="warning">+{v}d ext</Tag> : '—'),
+                        },
+                        {
+                          title: 'Buffer vs Delivery',
+                          dataIndex: 'bufferDays',
+                          render: (v: number) => (
+                            <Tag color={v < 0 ? 'error' : v <= 2 ? 'warning' : 'success'}>
+                              {v >= 0 ? `+${v}d` : `${v}d`}
+                            </Tag>
+                          ),
+                        },
+                      ]}
+                    />
+                  ),
+                }}
+                columns={[
+                  {
+                    title: 'Line',
+                    width: 180,
+                    render: (_: any, r: any) => (
+                      <Space size={8}>
+                        <span style={{ background: '#0F172A', color: '#FFFFFF', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>
+                          {r.shortCode}
+                        </span>
+                        <strong>{r.lineName}</strong>
+                      </Space>
+                    ),
+                  },
+                  {
+                    title: 'Styles Planned',
+                    dataIndex: 'stylesCount',
+                    width: 120,
+                    align: 'center' as const,
+                    render: (v: number) => (v > 0 ? <Tag color="blue">{v} style{v > 1 ? 's' : ''}</Tag> : <Tag>Free</Tag>),
+                  },
+                  {
+                    title: 'Date Range (Start → End)',
+                    width: 210,
+                    render: (_: any, r: any) => (r.startDate ? `${r.startDate} → ${r.endDate}` : '—'),
+                  },
+                  {
+                    title: 'Total Days',
+                    dataIndex: 'totalDays',
+                    width: 95,
+                    align: 'center' as const,
+                    render: (v: number) => (v > 0 ? <strong>{v}d</strong> : '—'),
+                  },
+                  {
+                    title: 'Total Order Qty',
+                    dataIndex: 'totalQty',
+                    width: 125,
+                    align: 'right' as const,
+                    render: (v: number) => (v > 0 ? <strong>{v.toLocaleString()}</strong> : '0'),
+                  },
+                  {
+                    title: 'Plan / Day',
+                    dataIndex: 'dailyCap',
+                    width: 100,
+                    align: 'right' as const,
+                    render: (v: number) => `${v}/day`,
+                  },
+                  {
+                    title: 'Actual Today (IoT)',
+                    dataIndex: 'actualToday',
+                    width: 130,
+                    align: 'right' as const,
+                    render: (v: number | null) => (v !== null ? <strong style={{ color: '#1D4ED8' }}>{v} pcs</strong> : '—'),
+                  },
+                  {
+                    title: 'Vs Plan Today',
+                    dataIndex: 'varianceToday',
+                    width: 115,
+                    align: 'center' as const,
+                    render: (v: number | null) =>
+                      v !== null ? (
+                        <Tag color={v >= 0 ? 'success' : 'error'}>{v >= 0 ? `+${v}` : v}</Tag>
+                      ) : (
+                        '—'
+                      ),
+                  },
+                  {
+                    title: 'Live Eff%',
+                    dataIndex: 'effToday',
+                    width: 95,
+                    align: 'center' as const,
+                    render: (v: number | null) => (v !== null ? `${v.toFixed(1)}%` : '—'),
+                  },
+                  {
+                    title: 'Status',
+                    dataIndex: 'lineStatus',
+                    width: 110,
+                    align: 'center' as const,
+                    render: (s: string) =>
+                      s === 'delayed' ? (
+                        <Tag color="error">Delayed</Tag>
+                      ) : s === 'tight' ? (
+                        <Tag color="warning">Tight</Tag>
+                      ) : s === 'on-time' ? (
+                        <Tag color="success">On-Time</Tag>
+                      ) : (
+                        <Tag>Idle</Tag>
+                      ),
+                  },
+                ]}
+              />
+            </Space>
+          );
+        })()}
+      </Drawer>
     </div>
   );
 };

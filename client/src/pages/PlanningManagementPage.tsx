@@ -20,6 +20,7 @@ import {
   Typography,
   Modal,
   Switch,
+  Upload,
   message,
 } from 'antd';
 import {
@@ -30,9 +31,12 @@ import {
   CopyOutlined,
   FolderOpenOutlined,
   EyeOutlined,
+  EditOutlined,
+  UploadOutlined,
+  DownloadOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../api';
+import { api, downloadFile } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -62,6 +66,23 @@ export const PlanningManagementPage: React.FC = () => {
   const [viewingTnaStage, setViewingTnaStage] = useState<any | null>(null);
   const [saveTplOpen, setSaveTplOpen] = useState(false);
   const [tplName, setTplName] = useState('');
+  const [orderEditOpen, setOrderEditOpen] = useState(false);
+  const [editOrderDraft, setEditOrderDraft] = useState<any | null>(null);
+  const [editOrderTargetQty, setEditOrderTargetQty] = useState<number>(0);
+  const [editColourRows, setEditColourRows] = useState<Array<{ colour: string; qty: number }>>([]);
+
+  // Line Plan Excel Upload + Editable Preview Popup state
+  const [uploadingLinePlan, setUploadingLinePlan] = useState(false);
+  const [linePlanModalOpen, setLinePlanModalOpen] = useState(false);
+  const [linePlanRows, setLinePlanRows] = useState<any[]>([]);
+  const [linePlanMeta, setLinePlanMeta] = useState<{ sheetName: string; linesFound: string[]; stylesFound: string[] }>({
+    sheetName: '',
+    linesFound: [],
+    stylesFound: [],
+  });
+  const [linePlanOnlyMatched, setLinePlanOnlyMatched] = useState(false);
+  const [linePlanLineFilter, setLinePlanLineFilter] = useState<string>('ALL');
+  const [linePlanStyleFilter, setLinePlanStyleFilter] = useState<string>('ALL');
 
   // Helper: advance ISO date by 1 working day (skips Sunday)
   const nextWorkingDate = (iso: string): string => {
@@ -641,6 +662,141 @@ export const PlanningManagementPage: React.FC = () => {
   const suggestions: any[] = detailData?.suggestions || [];
   const tnaTemplates: any[] = detailData?.lookups?.tnaTemplates || [];
 
+  // Searchable Style Dropdown options across ALL masters & previous orders
+  const { data: styleOptions = [] } = useQuery({
+    queryKey: ['pm-style-options', selectedOrderId],
+    enabled: Boolean(selectedOrderId),
+    queryFn: async () =>
+      (
+        await api.get('/planning-management/style-options', {
+          params: { excludeOrderId: selectedOrderId || undefined },
+        })
+      ).data,
+  });
+
+  const handleStyleDropdownClone = (key: string) => {
+    const found = styleOptions.find((s: any) => s.key === key);
+    if (!found) return;
+    setSmvRows(JSON.parse(JSON.stringify(found.smvRows || [])));
+    setOperations(JSON.parse(JSON.stringify(found.operations || [])));
+    setThreadRows(JSON.parse(JSON.stringify(found.threadRows || [])));
+    if (found.productCategory && !activeCategory) setActiveCategory(found.productCategory);
+    if (found.complexity && !activeComplexity) setActiveComplexity(found.complexity);
+    setClonedMeta({
+      type: found.sourceType,
+      id: found.sourceId,
+      label: found.label,
+    });
+    message.success(
+      `Cloned style "${found.styleNo}" (${found.sourceBadge}) — SMV ${found.totalSmv} min, ${(found.operations || []).length} ops, ${(found.threadRows || []).length} OB/Thread rows!`
+    );
+  };
+
+  // Line Plan Excel upload -> parse -> open Editable Preview Popup
+  const handleLinePlanUpload = async (file: File) => {
+    setUploadingLinePlan(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      if (activeOrder?.styleNo) fd.append('styleNo', activeOrder.styleNo);
+      if (activeOrder?.internalOrderNo) fd.append('ioNo', activeOrder.internalOrderNo);
+      const res = (await api.post('/planning-management/line-plan/parse', fd)).data;
+      setLinePlanRows(res.rows || []);
+      setLinePlanMeta({
+        sheetName: res.sheetName || 'LINE PLAN',
+        linesFound: res.linesFound || [],
+        stylesFound: res.stylesFound || [],
+      });
+      setLinePlanOnlyMatched((res.matchedCount || 0) > 0);
+      setLinePlanLineFilter('ALL');
+      setLinePlanStyleFilter('ALL');
+      setLinePlanModalOpen(true);
+      message.success(
+        `Extracted ${res.totalRows} row(s) from "${res.sheetName}" (${res.matchedCount} matched ${activeOrder?.styleNo || 'this order'}). Review & edit before applying!`
+      );
+    } catch (err: any) {
+      message.error(err.response?.data?.error || 'Could not parse Line Plan Excel file');
+    } finally {
+      setUploadingLinePlan(false);
+    }
+    return false;
+  };
+
+  const visibleLinePlanRows = useMemo(
+    () =>
+      linePlanRows.filter((r) => {
+        if (linePlanOnlyMatched && !r.isMatchedOrder) return false;
+        if (linePlanLineFilter !== 'ALL' && r.lineName !== linePlanLineFilter) return false;
+        if (linePlanStyleFilter !== 'ALL' && r.styleNo !== linePlanStyleFilter) return false;
+        return true;
+      }),
+    [linePlanRows, linePlanOnlyMatched, linePlanLineFilter, linePlanStyleFilter]
+  );
+
+  const linePlanVisibleTotal = useMemo(
+    () => visibleLinePlanRows.reduce((s, r) => s + (Number(r.planQty) || 0), 0),
+    [visibleLinePlanRows]
+  );
+
+  const applyLinePlanToOrder = () => {
+    if (visibleLinePlanRows.length === 0) {
+      message.warning('No rows selected to apply. Adjust filters or add a row.');
+      return;
+    }
+
+    // Group & sum planQty by date (handles parallel lines on the same date cleanly)
+    const byDate = new Map<string, number>();
+    const lineCount = new Map<string, number>();
+    for (const r of visibleLinePlanRows) {
+      if (!r.date) continue;
+      byDate.set(r.date, (byDate.get(r.date) || 0) + (Number(r.planQty) || 0));
+      if (r.lineName) lineCount.set(r.lineName, (lineCount.get(r.lineName) || 0) + 1);
+    }
+
+    const sortedDates = Array.from(byDate.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    if (sortedDates.length === 0) {
+      message.warning('No valid dates found in preview rows.');
+      return;
+    }
+
+    const newSchedule = sortedDates.map(([date, targetQty]) => ({
+      date,
+      targetQty,
+      actualQty: 0,
+    }));
+
+    // Pick the primary line name & try matching against Sewing Line master (e.g. "LINE - 1" -> "Line 1")
+    const primaryExcelLine =
+      Array.from(lineCount.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const lineNumMatch = primaryExcelLine.match(/\d+/);
+    const matchedLineObj = sewingLines.find((l: any) => {
+      const ln = String(l.name || '').toLowerCase();
+      const lc = String(l.lineCode || '').toLowerCase();
+      const pe = primaryExcelLine.toLowerCase().replace(/\s+/g, '');
+      if (ln.replace(/\s+/g, '') === pe || lc.replace(/\s+/g, '') === pe) return true;
+      if (lineNumMatch) {
+        const re = new RegExp(`(^|[^0-9])${lineNumMatch[0]}([^0-9]|$)`);
+        return re.test(ln) || re.test(lc);
+      }
+      return false;
+    });
+
+    const totalApplied = sortedDates.reduce((s, [, q]) => s + q, 0);
+    setSewingSchedule(newSchedule);
+    setSewingForm((prev) => ({
+      ...prev,
+      sewingLineId: matchedLineObj?._id || prev.sewingLineId,
+      sewingLineName: matchedLineObj?.name || primaryExcelLine || prev.sewingLineName,
+      plannedStartDate: sortedDates[0][0],
+      plannedEndDate: sortedDates[sortedDates.length - 1][0],
+    }));
+
+    setLinePlanModalOpen(false);
+    message.success(
+      `Applied ${sortedDates.length} day(s) (${totalApplied.toLocaleString()} pcs, ${sortedDates[0][0]} → ${sortedDates[sortedDates.length - 1][0]}) to Sewing Plan${matchedLineObj ? ` on ${matchedLineObj.name}` : primaryExcelLine ? ` (${primaryExcelLine})` : ''}. Click "Save Sewing Plan & Sync to Gantt" to save!`
+    );
+  };
+
   const calcStageDelayDays = (stage: any): number => {
     const planned = stage.plannedReceiveDate || '';
     if (!planned) return 0;
@@ -650,6 +806,72 @@ export const PlanningManagementPage: React.FC = () => {
     const t2 = new Date(`${compare}T00:00:00Z`).getTime();
     return Math.round((t2 - t1) / 86400000);
   };
+
+  const editOrderTotalQty = editColourRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+
+  const openEditOrderDetails = () => {
+    const o = detailData?.order;
+    if (!o) return;
+    setEditOrderDraft({
+      buyerName: o.buyerName || '',
+      buyerPoNo: o.buyerPoNo || '',
+      styleNo: o.styleNo || '',
+      styleDescription: o.styleDescription || '',
+      season: o.season || 'Spring',
+      orderDate: o.orderDate || '',
+      requiredDeliveryDate: o.requiredDeliveryDate || '',
+      shipmentDate: o.shipmentDate || '',
+      fabricDetails: o.fabricDetails || '',
+    });
+    const matrix = Array.isArray(o.colourSizeMatrix) && o.colourSizeMatrix.length > 0
+      ? o.colourSizeMatrix.map((c: any) => ({ colour: c.colour || 'Standard', qty: Number(c.colourTotal) || 0 }))
+      : [{ colour: 'Standard', qty: Number(o.totalQuantity) || 0 }];
+    setEditColourRows(matrix);
+    setEditOrderTargetQty(Number(o.totalQuantity) || 0);
+    setOrderEditOpen(true);
+  };
+
+  const updateOrderDetailsMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedOrderId || !editOrderDraft) return null;
+      const validColours = editColourRows.filter((c) => c.colour.trim() && Number(c.qty) > 0);
+      const colourSum = validColours.reduce((s, c) => s + Number(c.qty), 0);
+      const targetQty = Number(editOrderTargetQty) || 0;
+      if (targetQty <= 0) throw new Error('Order Quantity must be greater than 0.');
+      if (colourSum !== targetQty) {
+        const diff = targetQty - colourSum;
+        throw new Error(
+          diff > 0
+            ? `Colour-wise total (${colourSum.toLocaleString()}) is less than Order Quantity (${targetQty.toLocaleString()}). Add ${diff.toLocaleString()} pcs more.`
+            : `Colour-wise total (${colourSum.toLocaleString()}) exceeds Order Quantity (${targetQty.toLocaleString()}) by ${Math.abs(diff).toLocaleString()} pcs.`
+        );
+      }
+      return (
+        await api.put(`/orders/${selectedOrderId}`, {
+          ...editOrderDraft,
+          totalQuantity: targetQty,
+          colourSizeMatrix: validColours.map((c) => ({
+            colour: c.colour.trim(),
+            sizes: {
+              S: Math.round(Number(c.qty) * 0.2),
+              M: Math.round(Number(c.qty) * 0.3),
+              L: Math.round(Number(c.qty) * 0.3),
+              XL: Math.max(0, Number(c.qty) - Math.round(Number(c.qty) * 0.8)),
+            },
+            colourTotal: Number(c.qty),
+          })),
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      message.success('Order Details & Colour-wise Quantities updated!');
+      setOrderEditOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
+      queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || err.message || 'Could not update order details'),
+  });
 
   const saveTnaMutation = useMutation({
     mutationFn: async () => {
@@ -883,16 +1105,31 @@ export const PlanningManagementPage: React.FC = () => {
             {/* Order Context + Category / Complexity Filter */}
             <Card size="small" style={{ background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
               <Row gutter={[12, 12]} align="middle">
-                <Col xs={24} md={8}>
-                  <div style={{ fontSize: 12, color: '#64748B' }}>Buyer / Order</div>
+                <Col xs={24} md={7}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ fontSize: 12, color: '#64748B' }}>Buyer / Order Details</div>
+                    <Button size="small" type="link" icon={<EditOutlined />} onClick={openEditOrderDetails} style={{ padding: 0 }}>
+                      Edit Order
+                    </Button>
+                  </div>
                   <div style={{ fontWeight: 600 }}>
-                    {detailData?.order?.buyerName} · {detailData?.order?.totalQuantity?.toLocaleString()} pcs
+                    {detailData?.order?.buyerName} · <strong>{detailData?.order?.totalQuantity?.toLocaleString()} pcs</strong>
                   </div>
                   <div style={{ fontSize: 12, color: '#64748B' }}>
                     Ship: {detailData?.order?.shipmentDate}
+                    {detailData?.order?.season ? ` · ${detailData.order.season}` : ''}
                   </div>
+                  {(detailData?.order?.colourSizeMatrix || []).length > 0 && (
+                    <Space wrap size={4} style={{ marginTop: 4 }}>
+                      {detailData.order.colourSizeMatrix.map((c: any, idx: number) => (
+                        <Tag key={idx} color="cyan" style={{ margin: 0, fontSize: 10 }}>
+                          {c.colour}: {Number(c.colourTotal || 0).toLocaleString()}
+                        </Tag>
+                      ))}
+                    </Space>
+                  )}
                 </Col>
-                <Col xs={12} md={6}>
+                <Col xs={12} md={4}>
                   <div style={{ fontSize: 11, color: '#64748B', marginBottom: 4 }}>Product Category</div>
                   <Select
                     style={{ width: '100%' }}
@@ -903,6 +1140,26 @@ export const PlanningManagementPage: React.FC = () => {
                   />
                 </Col>
                 <Col xs={12} md={6}>
+                  <div style={{ fontSize: 11, color: '#64748B', marginBottom: 4 }}>
+                    Style Dropdown <span style={{ color: '#2563EB' }}>(Type to Clone)</span>
+                  </div>
+                  <Select
+                    showSearch
+                    allowClear
+                    style={{ width: '100%' }}
+                    placeholder="Type style no to clone..."
+                    value={undefined}
+                    optionFilterProp="searchText"
+                    onChange={handleStyleDropdownClone}
+                    notFoundContent="No matching style found"
+                    options={styleOptions.map((s: any) => ({
+                      value: s.key,
+                      searchText: `${s.styleNo} ${s.styleName} ${s.productCategory} ${s.complexity}`,
+                      label: `${s.styleNo} — ${s.totalSmv} SMV (${s.sourceBadge})`,
+                    }))}
+                  />
+                </Col>
+                <Col xs={12} md={4}>
                   <div style={{ fontSize: 11, color: '#64748B', marginBottom: 4 }}>Complexity</div>
                   <Select
                     style={{ width: '100%' }}
@@ -912,7 +1169,7 @@ export const PlanningManagementPage: React.FC = () => {
                     options={COMPLEXITIES.map((c) => ({ value: c, label: c }))}
                   />
                 </Col>
-                <Col xs={24} md={4}>
+                <Col xs={12} md={3}>
                   <Statistic title="Total SMV" value={liveTotalSmv} suffix="min" valueStyle={{ fontSize: 18 }} />
                 </Col>
               </Row>
@@ -1622,34 +1879,28 @@ export const PlanningManagementPage: React.FC = () => {
                           <Row gutter={[12, 12]}>
                             <Col xs={12} md={6}>
                               <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sewing Floor</div>
-                              <Select
-                                style={{ width: '100%' }}
+                              <Input
+                                placeholder="e.g. Floor 1, Unit-1 Floor A"
                                 value={sewingForm.sewingFloor}
-                                options={[{ value: 'Floor 1' }, { value: 'Floor 2' }, { value: 'Floor 3' }]}
-                                onChange={(v) => setSewingForm({ ...sewingForm, sewingFloor: v })}
+                                onChange={(e) => setSewingForm({ ...sewingForm, sewingFloor: e.target.value })}
                               />
                             </Col>
                             <Col xs={12} md={10}>
                               <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sewing Line</div>
-                              <Select
-                                allowClear
-                                showSearch
-                                placeholder="Select sewing line"
-                                style={{ width: '100%' }}
-                                value={sewingForm.sewingLineId || undefined}
-                                options={sewingLines.map((l) => ({
-                                  value: l._id,
-                                  label: `${l.lineCode} — ${l.name} (${l.standardManpower} ops, ${l.standardEfficiency}% eff)`,
-                                }))}
-                                onChange={(val) => {
-                                  const l = sewingLines.find((x) => x._id === val);
+                              <Input
+                                placeholder="e.g. Line 1, A-L1, Unit 1 Line 6"
+                                value={sewingForm.sewingLineName}
+                                onChange={(e) => {
+                                  const typed = e.target.value;
+                                  const match = sewingLines.find(
+                                    (x) =>
+                                      String(x.name || '').toLowerCase() === typed.trim().toLowerCase() ||
+                                      String(x.lineCode || '').toLowerCase() === typed.trim().toLowerCase()
+                                  );
                                   setSewingForm({
                                     ...sewingForm,
-                                    sewingLineId: val || '',
-                                    sewingLineName: l?.name || '',
-                                    assignedOperators: l?.standardManpower || sewingForm.assignedOperators,
-                                    efficiencyPct: l?.standardEfficiency || sewingForm.efficiencyPct,
-                                    shift: l?.shift || sewingForm.shift,
+                                    sewingLineName: typed,
+                                    sewingLineId: match?._id || '',
                                   });
                                 }}
                               />
@@ -1910,6 +2161,31 @@ export const PlanningManagementPage: React.FC = () => {
                             <Col xs={12} md={6}><Statistic title="Estimated Days" value={sewEstimatedDays} suffix="days" valueStyle={{ fontSize: 18 }} /></Col>
                           </Row>
                         </Card>
+
+                        {/* Line Plan Excel Template & Upload (Right Side Below Sewing Plan) */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            Import daily schedule from your <strong>UNIT - 1 (LINE PLAN)</strong> Excel sheet with editable preview popup.
+                          </Typography.Text>
+                          <Space>
+                            <Button
+                              icon={<DownloadOutlined />}
+                              onClick={() =>
+                                downloadFile(
+                                  `/planning-management/line-plan/template?styleNo=${encodeURIComponent(activeOrder?.styleNo || '11105291')}&orderQty=${encodeURIComponent(String(activeOrder?.totalQuantity || 3000))}&ioNo=${encodeURIComponent(String(activeOrder?.internalOrderNo || '550'))}`,
+                                  `line-plan-template-${activeOrder?.styleNo || 'sample'}.xlsx`
+                                )
+                              }
+                            >
+                              Template
+                            </Button>
+                            <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleLinePlanUpload}>
+                              <Button type="primary" ghost icon={<UploadOutlined />} loading={uploadingLinePlan}>
+                                Upload Line Plan
+                              </Button>
+                            </Upload>
+                          </Space>
+                        </div>
                       </Space>
                     ),
                   },
@@ -2169,6 +2445,360 @@ export const PlanningManagementPage: React.FC = () => {
           </Space>
         )}
       </Drawer>
+
+      {/* Editable Line Plan Excel Preview Popup */}
+      <Modal
+        title={`Preview & Edit Line Plan — ${linePlanMeta.sheetName || 'LINE PLAN'} (${activeOrder?.styleNo || ''})`}
+        open={linePlanModalOpen}
+        onCancel={() => setLinePlanModalOpen(false)}
+        width={1080}
+        footer={[
+          <Button key="cancel" onClick={() => setLinePlanModalOpen(false)}>Cancel</Button>,
+          <Button key="apply" type="primary" icon={<SaveOutlined />} onClick={applyLinePlanToOrder}>
+            Apply to Order Sewing Plan ({visibleLinePlanRows.length} rows · {linePlanVisibleTotal.toLocaleString()} pcs)
+          </Button>,
+        ]}
+      >
+        <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+            <Space wrap>
+              <Tag color="blue">Extracted: <strong>{linePlanRows.length}</strong></Tag>
+              <Tag color="green">Matched Order: <strong>{linePlanRows.filter((r) => r.isMatchedOrder).length}</strong></Tag>
+              <Tag color="purple">Visible Plan Total: <strong>{linePlanVisibleTotal.toLocaleString()} pcs</strong></Tag>
+              {activeOrder?.totalQuantity ? (
+                <Tag color={linePlanVisibleTotal === activeOrder.totalQuantity ? 'success' : 'warning'}>
+                  Order Qty: {activeOrder.totalQuantity.toLocaleString()} pcs
+                </Tag>
+              ) : null}
+            </Space>
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={() =>
+                setLinePlanRows([
+                  ...linePlanRows,
+                  {
+                    id: `manual-${Date.now()}`,
+                    date: new Date().toISOString().slice(0, 10),
+                    lineName: linePlanMeta.linesFound[0] || 'LINE - 1',
+                    ioNo: activeOrder?.internalOrderNo || '',
+                    styleNo: activeOrder?.styleNo || '',
+                    orderQty: activeOrder?.totalQuantity || 0,
+                    planQty: sewDailyCapacity || 500,
+                    isMatchedOrder: true,
+                  },
+                ])
+              }
+            >
+              Add Row
+            </Button>
+          </div>
+
+          <Space wrap>
+            <Space size={6}>
+              <Switch size="small" checked={linePlanOnlyMatched} onChange={setLinePlanOnlyMatched} />
+              <span style={{ fontSize: 12 }}>Show matched style only ({activeOrder?.styleNo || '—'})</span>
+            </Space>
+            <Select
+              size="small"
+              style={{ width: 150 }}
+              value={linePlanLineFilter}
+              onChange={setLinePlanLineFilter}
+              options={[
+                { value: 'ALL', label: 'All Lines' },
+                ...linePlanMeta.linesFound.map((l) => ({ value: l, label: l })),
+              ]}
+            />
+            <Select
+              size="small"
+              showSearch
+              style={{ width: 190 }}
+              value={linePlanStyleFilter}
+              onChange={setLinePlanStyleFilter}
+              options={[
+                { value: 'ALL', label: 'All Styles' },
+                ...linePlanMeta.stylesFound.map((s) => ({ value: s, label: s })),
+              ]}
+            />
+          </Space>
+
+          <Table
+            size="small"
+            bordered
+            pagination={{ pageSize: 12 }}
+            scroll={{ x: 900, y: 380 }}
+            rowKey="id"
+            dataSource={visibleLinePlanRows}
+            locale={{ emptyText: <Empty description="No rows match this filter. Toggle 'Show matched style only' off to view all rows." /> }}
+            columns={[
+              {
+                title: 'Date',
+                width: 145,
+                render: (_: any, r: any) => (
+                  <Input
+                    size="small"
+                    type="date"
+                    value={r.date}
+                    onChange={(e) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, date: e.target.value } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'Line',
+                width: 125,
+                render: (_: any, r: any) => (
+                  <Input
+                    size="small"
+                    value={r.lineName}
+                    onChange={(e) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, lineName: e.target.value } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'IO.NO',
+                width: 110,
+                render: (_: any, r: any) => (
+                  <Input
+                    size="small"
+                    value={r.ioNo}
+                    onChange={(e) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, ioNo: e.target.value } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'Style No',
+                width: 155,
+                render: (_: any, r: any) => (
+                  <Input
+                    size="small"
+                    value={r.styleNo}
+                    onChange={(e) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, styleNo: e.target.value } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'Order Qty',
+                width: 105,
+                render: (_: any, r: any) => (
+                  <InputNumber
+                    size="small"
+                    min={0}
+                    style={{ width: '100%' }}
+                    value={r.orderQty}
+                    onChange={(v) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, orderQty: Number(v) || 0 } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'Plan Qty',
+                width: 105,
+                render: (_: any, r: any) => (
+                  <InputNumber
+                    size="small"
+                    min={0}
+                    style={{ width: '100%' }}
+                    value={r.planQty}
+                    onChange={(v) =>
+                      setLinePlanRows((prev) =>
+                        prev.map((row) => (row.id === r.id ? { ...row, planQty: Number(v) || 0 } : row))
+                      )
+                    }
+                  />
+                ),
+              },
+              {
+                title: 'Match',
+                width: 90,
+                render: (_: any, r: any) =>
+                  r.isMatchedOrder ? <Tag color="success">This Order</Tag> : <Tag>Other</Tag>,
+              },
+              {
+                title: '',
+                width: 44,
+                render: (_: any, r: any) => (
+                  <Button
+                    size="small"
+                    danger
+                    type="text"
+                    icon={<DeleteOutlined />}
+                    onClick={() => setLinePlanRows((prev) => prev.filter((row) => row.id !== r.id))}
+                  />
+                ),
+              },
+            ]}
+          />
+        </Space>
+      </Modal>
+
+      {/* Edit Order Details & Colour-wise Quantities Modal */}
+      <Modal
+        title={`Edit Order Details — ${activeOrder?.internalOrderNo || ''}`}
+        open={orderEditOpen}
+        onCancel={() => setOrderEditOpen(false)}
+        onOk={() => updateOrderDetailsMutation.mutate()}
+        okText="Save Order Details"
+        confirmLoading={updateOrderDetailsMutation.isPending}
+        width={720}
+      >
+        {editOrderDraft && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Row gutter={[12, 10]}>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Buyer Name</div>
+                <Input value={editOrderDraft.buyerName} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, buyerName: e.target.value })} />
+              </Col>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Buyer PO No</div>
+                <Input value={editOrderDraft.buyerPoNo} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, buyerPoNo: e.target.value })} />
+              </Col>
+              <Col xs={12} sm={8}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Style No</div>
+                <Input value={editOrderDraft.styleNo} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, styleNo: e.target.value })} />
+              </Col>
+              <Col xs={12} sm={10}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Style Description</div>
+                <Input value={editOrderDraft.styleDescription} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, styleDescription: e.target.value })} />
+              </Col>
+              <Col xs={12} sm={6}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Order Quantity (Manual)</div>
+                <InputNumber
+                  min={1}
+                  style={{ width: '100%', fontWeight: 700 }}
+                  value={editOrderTargetQty}
+                  onChange={(v) => setEditOrderTargetQty(Number(v) || 0)}
+                />
+              </Col>
+              <Col xs={12} sm={6}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Season</div>
+                <Select
+                  style={{ width: '100%' }}
+                  value={editOrderDraft.season}
+                  onChange={(v) => setEditOrderDraft({ ...editOrderDraft, season: v })}
+                  options={['Spring', 'Summer', 'Fall', 'Winter', 'Holiday', 'Back to School', 'Year-Round'].map((s) => ({ value: s, label: s }))}
+                />
+              </Col>
+              <Col xs={12} sm={8}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Order Date</div>
+                <Input type="date" value={editOrderDraft.orderDate} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, orderDate: e.target.value })} />
+              </Col>
+              <Col xs={12} sm={8}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Delivery Date</div>
+                <Input type="date" value={editOrderDraft.requiredDeliveryDate} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, requiredDeliveryDate: e.target.value })} />
+              </Col>
+              <Col xs={12} sm={8}>
+                <div style={{ fontSize: 11, color: '#475569', marginBottom: 4 }}>Shipment Date</div>
+                <Input type="date" value={editOrderDraft.shipmentDate} onChange={(e) => setEditOrderDraft({ ...editOrderDraft, shipmentDate: e.target.value })} />
+              </Col>
+            </Row>
+
+            <Card
+              size="small"
+              style={{ background: '#F8FAFC' }}
+              title={
+                <Space wrap>
+                  <span>Order Quantity (Colour-wise)</span>
+                  <Tag
+                    color={
+                      editOrderTotalQty === editOrderTargetQty && editOrderTargetQty > 0
+                        ? 'success'
+                        : editOrderTotalQty > editOrderTargetQty
+                        ? 'error'
+                        : 'warning'
+                    }
+                  >
+                    {editOrderTotalQty.toLocaleString()} / {editOrderTargetQty.toLocaleString()} pcs
+                    {editOrderTotalQty === editOrderTargetQty && editOrderTargetQty > 0
+                      ? ' ✓ Matched'
+                      : editOrderTotalQty > editOrderTargetQty
+                      ? ` (Exceeds by ${(editOrderTotalQty - editOrderTargetQty).toLocaleString()})`
+                      : ` (Remaining: ${(editOrderTargetQty - editOrderTotalQty).toLocaleString()})`}
+                  </Tag>
+                </Space>
+              }
+              extra={
+                <Button size="small" icon={<PlusOutlined />} onClick={() => setEditColourRows([...editColourRows, { colour: '', qty: 0 }])}>
+                  Add Colour
+                </Button>
+              }
+            >
+              <Table
+                size="small"
+                pagination={false}
+                rowKey={(_, i) => String(i)}
+                dataSource={editColourRows}
+                columns={[
+                  { title: '#', width: 40, render: (_: any, __: any, i: number) => i + 1 },
+                  {
+                    title: 'Colour',
+                    render: (_: any, r: any, idx: number) => (
+                      <Input
+                        size="small"
+                        value={r.colour}
+                        onChange={(e) => {
+                          const n = [...editColourRows];
+                          n[idx] = { ...n[idx], colour: e.target.value };
+                          setEditColourRows(n);
+                        }}
+                      />
+                    ),
+                  },
+                  {
+                    title: 'Order Qty (pcs)',
+                    width: 150,
+                    render: (_: any, r: any, idx: number) => (
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        style={{ width: '100%' }}
+                        value={r.qty}
+                        onChange={(v) => {
+                          const n = [...editColourRows];
+                          n[idx] = { ...n[idx], qty: Number(v) || 0 };
+                          setEditColourRows(n);
+                        }}
+                      />
+                    ),
+                  },
+                  {
+                    title: '',
+                    width: 42,
+                    render: (_: any, __: any, idx: number) => (
+                      <Button
+                        size="small"
+                        danger
+                        type="text"
+                        icon={<DeleteOutlined />}
+                        disabled={editColourRows.length <= 1}
+                        onClick={() => setEditColourRows(editColourRows.filter((_, i) => i !== idx))}
+                      />
+                    ),
+                  },
+                ]}
+              />
+            </Card>
+          </Space>
+        )}
+      </Modal>
 
       {/* Full Stage Details Popup */}
       <Modal

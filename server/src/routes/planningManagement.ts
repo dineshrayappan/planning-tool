@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import multer from 'multer';
+import ExcelJS from 'exceljs';
 import { Order } from '../models/Order';
 import { OperationBreakdown } from '../models/OperationBreakdown';
 import { ThreadConsumption } from '../models/ThreadConsumption';
@@ -9,6 +11,78 @@ import { requireAuth, requireRole, tenantScope, getTenantId } from '../middlewar
 import { logAudit } from '../utils/audit';
 
 const router = Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+function normalizeStyleKey(raw: string): string {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function parseLinePlanDate(val: any, baseYear: number, lastMonth: { val: number | null }): string | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'object' && 'result' in val && val.result !== undefined) {
+    val = val.result;
+  }
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getUTCFullYear();
+    const m = val.getUTCMonth() + 1;
+    const d = val.getUTCDate();
+    lastMonth.val = m;
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  const s = String(val).trim();
+  if (!s || /sunday|sun|holiday|off/i.test(s)) return null;
+  // ISO yyyy-mm-dd
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const iso = s.slice(0, 10);
+    lastMonth.val = Number(iso.slice(5, 7));
+    return iso;
+  }
+  // dd-mm-yyyy or dd/mm/yyyy
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) {
+    const m = Number(dmy[2]);
+    lastMonth.val = m;
+    return `${dmy[3]}-${String(m).padStart(2, '0')}-${String(Number(dmy[1])).padStart(2, '0')}`;
+  }
+  // "12-Dec" or "02 Jan"
+  const months: Record<string, number> = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+    jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const dm = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3})/);
+  if (dm) {
+    const d = Number(dm[1]);
+    const m = months[dm[2].toLowerCase()];
+    if (m) {
+      let y = baseYear;
+      if (lastMonth.val !== null && m < lastMonth.val && lastMonth.val >= 10 && m <= 3) {
+        y = baseYear + 1;
+      }
+      lastMonth.val = m;
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+function rawExcelText(val: any): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    if ('result' in val && val.result !== undefined && val.result !== null) {
+      return rawExcelText(val.result);
+    }
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map((rt: any) => rt.text || '').join('').trim();
+    }
+    if (val instanceof Date) {
+      // Handle ExcelJS formatting weirdness where numeric style codes got converted to Dates
+      return val.toISOString().slice(0, 10);
+    }
+    if ('text' in val) return String(val.text).trim();
+    return '';
+  }
+  return String(val).trim();
+}
 
 function getDb() {
   const db = mongoose.connection.db;
@@ -1400,11 +1474,74 @@ router.post(
         savedBy: req.user!.name,
       };
 
+      const existingProfile = await OrderPlanningProfile.findOne({ orderId: order._id }).lean();
+      let autoCuttingUpdate: any = undefined;
+      const hasCutActuals = (existingProfile?.cuttingPlan?.schedule || []).some(
+        (r: any) => (Number(r.actualQty) || 0) > 0
+      );
+
+      if (!hasCutActuals) {
+        // Compute VAP / Embroidery lead days if order has Custom T&A stages
+        const vapDays =
+          existingProfile?.hasCustomTna && Array.isArray(existingProfile.customTnaStages)
+            ? existingProfile.customTnaStages.reduce((sum: number, st: any) => {
+                if (st.sentDate && st.plannedReceiveDate) {
+                  const t1 = new Date(`${st.sentDate}T00:00:00Z`).getTime();
+                  const t2 = new Date(`${st.plannedReceiveDate}T00:00:00Z`).getTime();
+                  return sum + (Math.max(0, Math.round((t2 - t1) / 86400000)) || 2);
+                }
+                return sum + 2;
+              }, 0)
+            : 0;
+        const totalBuffer = 2 + vapDays;
+
+        // Subtract working days (skipping Sundays) from cleanStart
+        const cDt = new Date(`${cleanStart}T00:00:00Z`);
+        let remBuf = totalBuffer;
+        while (remBuf > 0) {
+          cDt.setUTCDate(cDt.getUTCDate() - 1);
+          if (cDt.getUTCDay() !== 0) remBuf -= 1;
+        }
+
+        const cutRate = Math.max(1, Number(cap) > 1000 ? cap : 1000);
+        let remCut = order.totalQuantity;
+        const cutSched: Array<{ date: string; plannedQty: number; actualQty: number; balance: number }> = [];
+        while (remCut > 0 && cutSched.length < 180) {
+          if (cDt.getUTCDay() !== 0) {
+            const p = Math.min(remCut, cutRate);
+            cutSched.push({
+              date: cDt.toISOString().slice(0, 10),
+              plannedQty: p,
+              actualQty: 0,
+              balance: p,
+            });
+            remCut -= p;
+          }
+          cDt.setUTCDate(cDt.getUTCDate() + 1);
+        }
+
+        const cutStart = cutSched[0]?.date || cleanStart;
+        const cutEnd = cutSched[cutSched.length - 1]?.date || cutStart;
+        autoCuttingUpdate = {
+          ...(existingProfile?.cuttingPlan || {}),
+          cuttingStartDate: cutStart,
+          cuttingEndDate: cutEnd,
+          plannedCuttingQty: order.totalQuantity,
+          totalPlannedQty: order.totalQuantity,
+          dailyRate: cutRate,
+          bufferDays: totalBuffer,
+          schedule: cutSched,
+          savedAt: new Date(),
+          savedBy: req.user!.name,
+        };
+      }
+
       await OrderPlanningProfile.findOneAndUpdate(
         { orderId: order._id },
         {
           $set: {
             sewingPlan,
+            ...(autoCuttingUpdate ? { cuttingPlan: autoCuttingUpdate } : {}),
             internalOrderNo: order.internalOrderNo,
             buyerName: order.buyerName,
             buyerPoNo: order.buyerPoNo,
@@ -1426,7 +1563,7 @@ router.post(
         action: 'SCHEDULE_PRODUCTION',
         entityType: 'OrderPlanningProfile',
         entityId: String(order._id),
-        summary: `Scheduled ${order.internalOrderNo} on ${line.name} (${cleanStart} → ${cleanEnd}, ${cap} pcs/day)`,
+        summary: `Scheduled ${order.internalOrderNo} on ${line.name} (${cleanStart} → ${cleanEnd}, ${cap} pcs/day)${autoCuttingUpdate ? ` & auto-shifted Cutting (${autoCuttingUpdate.cuttingStartDate} → ${autoCuttingUpdate.cuttingEndDate})` : ''}`,
       });
 
       // Connection #5: 2-Way Sync Production Board -> T&A Calendar (PlanVersion)
@@ -1544,6 +1681,722 @@ router.post(
       res.json({ ok: true, profile });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
+    }
+  }
+);
+
+// ---------- Cutting Table Drag & Drop Gantt Board ----------
+router.get('/cutting-board', requireAuth, async (req, res) => {
+  try {
+    const factoryId = req.query.factoryId ? String(req.query.factoryId) : undefined;
+    const orderFilter: Record<string, any> = { active: { $ne: false }, ...tenantScope(req) };
+    if (factoryId) orderFilter.factoryId = factoryId;
+
+    const tableFilter: Record<string, any> = { active: { $ne: false } };
+    if (factoryId) tableFilter.factoryId = factoryId;
+
+    const [tables, orders, profiles] = await Promise.all([
+      getDb().collection('cuttingresources').find(tableFilter).sort({ resourceId: 1 }).toArray(),
+      Order.find(orderFilter).sort({ shipmentDate: 1 }).lean(),
+      OrderPlanningProfile.find({}).lean(),
+    ]);
+
+    const profileMap = new Map<string, any>();
+    for (const p of profiles) profileMap.set(String(p.orderId), p);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const workDiff = (fromIso: string, toIso: string) => {
+      if (!fromIso || !toIso) return 0;
+      const start = new Date(`${fromIso}T00:00:00Z`);
+      const end = new Date(`${toIso}T00:00:00Z`);
+      const sign = end >= start ? 1 : -1;
+      const a = sign > 0 ? start : end;
+      const b = sign > 0 ? end : start;
+      let count = 0;
+      const cur = new Date(a);
+      while (cur < b) {
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        if (cur.getUTCDay() !== 0) count++;
+      }
+      return count * sign;
+    };
+
+    const dockOrders: any[] = [];
+    const scheduledBars: any[] = [];
+
+    for (const o of orders) {
+      const p = profileMap.get(String(o._id));
+      const cp = p?.cuttingPlan;
+      const sewingStart = p?.sewingPlan?.plannedStartDate || null;
+      const totalQty = Number(o.totalQuantity) || 0;
+
+      if (cp?.cuttingStartDate && (cp?.cuttingTableId || cp?.cuttingTableName)) {
+        const rate = Math.max(1, Number(cp.dailyRate) || 1000);
+        const dur = Math.max(1, (cp.schedule || []).length || Math.ceil(totalQty / rate));
+        const endDate = cp.cuttingEndDate || cp.cuttingStartDate;
+        const bufferVsSewing = sewingStart ? workDiff(endDate, sewingStart) : null;
+        const isPast = cp.cuttingStartDate < today;
+        const status =
+          bufferVsSewing !== null && bufferVsSewing < 0
+            ? 'starvation'
+            : isPast || (bufferVsSewing !== null && bufferVsSewing <= 1)
+            ? 'tight'
+            : 'safe';
+
+        scheduledBars.push({
+          orderId: String(o._id),
+          internalOrderNo: o.internalOrderNo,
+          buyerName: o.buyerName,
+          styleNo: o.styleNo,
+          styleDescription: o.styleDescription,
+          totalQuantity: totalQty,
+          cuttingTableId: String(cp.cuttingTableId || tables[0]?._id || ''),
+          cuttingTableName: cp.cuttingTableName || '',
+          startDate: cp.cuttingStartDate,
+          endDate,
+          durationDays: dur,
+          dailyRate: rate,
+          sewingStartDate: sewingStart,
+          bufferVsSewing,
+          isPast,
+          status,
+        });
+      } else {
+        dockOrders.push({
+          orderId: String(o._id),
+          internalOrderNo: o.internalOrderNo,
+          buyerName: o.buyerName,
+          styleNo: o.styleNo,
+          totalQuantity: totalQty,
+          sewingStartDate: sewingStart,
+          defaultStartDate: cp?.cuttingStartDate || today,
+          defaultRate: 1000,
+        });
+      }
+    }
+
+    res.json({
+      tables: tables.map((t: any, idx: number) => ({
+        _id: String(t._id),
+        resourceId: t.resourceId || `T${idx + 1}`,
+        name: t.name,
+        capacityPcsPerDay: Number(t.capacityPcsPerDay) || 1000,
+        maxLayHeightPlies: Number(t.maxLayHeightPlies) || 80,
+      })),
+      dockOrders,
+      scheduledBars,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post(
+  '/cutting-board/schedule',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const { orderId, cuttingTableId, startDate, dailyRate, unschedule = false } = req.body;
+      const order = await Order.findById(orderId);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      if (unschedule) {
+        await OrderPlanningProfile.findOneAndUpdate(
+          { orderId: order._id },
+          { $set: { 'cuttingPlan.cuttingTableId': '', 'cuttingPlan.cuttingTableName': '' } }
+        );
+        res.json({ ok: true, unscheduled: true });
+        return;
+      }
+
+      const table = await getDb()
+        .collection('cuttingresources')
+        .findOne({ _id: new mongoose.Types.ObjectId(String(cuttingTableId)) });
+      if (!table) {
+        res.status(404).json({ error: 'Cutting table not found' });
+        return;
+      }
+
+      const rate = Math.max(1, Number(dailyRate) || Number(table.capacityPcsPerDay) || 1000);
+      const cur = new Date(`${startDate}T00:00:00Z`);
+      if (cur.getUTCDay() === 0) cur.setUTCDate(cur.getUTCDate() + 1);
+      const sched: Array<{ date: string; plannedQty: number; actualQty: number; balance: number }> = [];
+      let rem = order.totalQuantity;
+      while (rem > 0 && sched.length < 180) {
+        if (cur.getUTCDay() !== 0) {
+          const p = Math.min(rem, rate);
+          sched.push({ date: cur.toISOString().slice(0, 10), plannedQty: p, actualQty: 0, balance: p });
+          rem -= p;
+        }
+        cur.setUTCDate(cur.getUTCDate() + 1);
+      }
+      const cutStart = sched[0]?.date || startDate;
+      const cutEnd = sched[sched.length - 1]?.date || cutStart;
+
+      await OrderPlanningProfile.findOneAndUpdate(
+        { orderId: order._id },
+        {
+          $set: {
+            cuttingPlan: {
+              cuttingTableId: String(table._id),
+              cuttingTableName: table.name,
+              cuttingStartDate: cutStart,
+              cuttingEndDate: cutEnd,
+              plannedCuttingQty: order.totalQuantity,
+              totalPlannedQty: order.totalQuantity,
+              dailyRate: rate,
+              schedule: sched,
+              savedAt: new Date(),
+              savedBy: req.user!.name,
+            },
+            internalOrderNo: order.internalOrderNo,
+            buyerName: order.buyerName,
+            buyerPoNo: order.buyerPoNo,
+            styleNo: order.styleNo,
+            styleName: order.styleDescription,
+            productCategory: order.productCategory || 'Men',
+            complexity: order.complexity || 'Basic',
+            totalQuantity: order.totalQuantity,
+            shipmentDate: order.shipmentDate,
+            savedBy: req.user!.name,
+            savedAt: new Date(),
+          },
+        },
+        { upsert: true, new: true }
+      );
+
+      res.json({ ok: true, cuttingStartDate: cutStart, cuttingEndDate: cutEnd });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
+// Searchable Style Dropdown across ALL Masters + Previous Orders (for instant Clone in Planning Mgmt!)
+router.get('/style-options', requireAuth, async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const excludeOrderId = req.query.excludeOrderId ? String(req.query.excludeOrderId) : null;
+    const items: any[] = [];
+
+    const [obCharts, prevProfiles, obs, smvStyles] = await Promise.all([
+      getDb().collection('obthreadcharts').find({}).sort({ updatedAt: -1 }).toArray(),
+      OrderPlanningProfile.find({
+        status: 'Saved',
+        ...tenantScope(req),
+        ...(excludeOrderId && mongoose.isValidObjectId(excludeOrderId)
+          ? { orderId: { $ne: new mongoose.Types.ObjectId(excludeOrderId) } }
+          : {}),
+      })
+        .sort({ savedAt: -1 })
+        .lean(),
+      OperationBreakdown.find({ active: { $ne: false } }).sort({ styleNo: 1, version: -1 }).lean(),
+      getDb().collection('smvmasters').find({}).sort({ updatedAt: -1 }).toArray(),
+    ]);
+
+    const styleNos = obs.map((o) => o.styleNo);
+    const threads =
+      styleNos.length > 0
+        ? await ThreadConsumption.find({ styleNo: { $in: styleNos }, active: { $ne: false } }).lean()
+        : [];
+
+    for (const ch of obCharts) {
+      const chRows = Array.isArray(ch.rows) ? ch.rows : [];
+      const smvRows = chRows.map((r: any, idx: number) => ({
+        sno: idx + 1,
+        operationName: r.operation || r.operationName || '',
+        machine: r.machine || '',
+        sam: Number(r.smv) || 0,
+      }));
+      const operations = chRows.map((r: any, idx: number) => ({
+        sequence: idx + 1,
+        operationName: r.operation || r.operationName || '',
+        machineName: r.machine || '',
+        skillRequired: 'Intermediate',
+        stitchType: r.type || '',
+        workstations: Number(r.allocWs) || 1,
+      }));
+      const threadRows = chRows.map((r: any, idx: number) => ({
+        sno: idx + 1,
+        stage: r.stage || 'BEFORE PROCESS',
+        operation: r.operation || r.operationName || '',
+        machine: r.machine || '-',
+        seamCm: Number(r.seamCm) || 0,
+        freq: Number(r.freq) || 1,
+        smv: Number(r.smv) || 0,
+        allocWs: Number(r.allocWs) || 0,
+        allocMc: Number(r.allocMc) || 0,
+        threadSpec: r.type || 'B',
+        threadColour: r.type === 'C' ? 'Contrast' : r.type === 'B' ? 'Body' : '-',
+        consumptionPerGarment: Number(
+          (Number(r.threadCm ? (Number(r.threadCm) / 100) * (Number(ch.allowanceFactor) || 1.25) : r.consumptionPerGarment) || 0).toFixed(2)
+        ),
+        wastagePct: 25,
+        unit: 'metres',
+      }));
+      items.push({
+        key: `obchart-${ch._id}`,
+        sourceType: 'master',
+        sourceId: String(ch._id),
+        sourceBadge: 'OB&TC Master',
+        label: `${ch.styleNo} — ${ch.description || ch.buyer || 'OB&TC Chart'} (OB&TC Master)`,
+        styleNo: ch.styleNo,
+        styleName: ch.description || ch.styleNo,
+        productCategory: ch.productCategory || '',
+        complexity: ch.complexity || '',
+        totalSmv: Number(ch.totalSmv) || Number(smvRows.reduce((s: number, r: any) => s + r.sam, 0).toFixed(2)),
+        smvRows,
+        operations,
+        threadRows,
+        totalThreadPerGarment: Number(
+          ch.bodyTotalM !== undefined
+            ? (Number(ch.bodyTotalM) + Number(ch.contrastTotalM || 0)).toFixed(2)
+            : threadRows.reduce((s: number, r: any) => s + r.consumptionPerGarment, 0).toFixed(2)
+        ),
+      });
+    }
+
+    for (const pp of prevProfiles) {
+      items.push({
+        key: `prev-${pp._id}`,
+        sourceType: 'previous_order',
+        sourceId: String(pp._id),
+        sourceBadge: 'Previous Order',
+        label: `${pp.internalOrderNo} — ${pp.styleNo} (${pp.buyerName})`,
+        styleNo: pp.styleNo,
+        styleName: pp.styleName,
+        productCategory: pp.productCategory || '',
+        complexity: pp.complexity || '',
+        totalSmv: Number(pp.totalSmv) || 0,
+        smvRows: pp.smvRows || [],
+        operations: pp.operations || [],
+        threadRows: pp.threadRows || [],
+        totalThreadPerGarment: Number(pp.totalThreadPerGarment) || 0,
+      });
+    }
+
+    for (const ob of obs) {
+      const styleThreads = threads.filter((t) => t.styleNo === ob.styleNo);
+      const smvRows = (ob.operations || []).map((op: any, idx: number) => ({
+        sno: idx + 1,
+        operationName: op.name,
+        machine: op.machineType,
+        sam: Number(op.smv) || 0,
+      }));
+      const operations = (ob.operations || []).map((op: any, idx: number) => ({
+        sequence: Number(op.sequence) || idx + 1,
+        operationName: op.name,
+        machineName: op.machineType,
+        skillRequired: op.skillRequired || 'Intermediate',
+        stitchType: op.stitchType || '',
+        workstations: Number(op.workstations) || 1,
+      }));
+      const threadRows = styleThreads.map((t: any, idx: number) => ({
+        sno: idx + 1,
+        stage: 'BEFORE PROCESS',
+        operation: t.operationName || 'Full Garment',
+        machine: t.seamStitchType || '-',
+        seamCm: 0,
+        freq: 1,
+        smv: Number(ob.operations?.[idx]?.smv) || 0,
+        allocWs: 1,
+        allocMc: 1,
+        threadSpec: t.threadSpec || '',
+        threadColour: t.threadColour || '',
+        consumptionPerGarment: Number(t.consumptionPerGarmentMetres) || 0,
+        wastagePct: Number(t.wastagePct) || 5,
+        unit: t.uom || 'metres',
+      }));
+      items.push({
+        key: `ob-${ob._id}`,
+        sourceType: 'master',
+        sourceId: String(ob._id),
+        sourceBadge: `Master v${ob.version}`,
+        label: `${ob.styleNo} — ${ob.styleName} (Master v${ob.version})`,
+        styleNo: ob.styleNo,
+        styleName: ob.styleName,
+        productCategory: ob.productCategory || '',
+        complexity: ob.complexity || '',
+        totalSmv: Number(ob.totalSmv) || 0,
+        smvRows,
+        operations,
+        threadRows,
+        totalThreadPerGarment: Number(
+          threadRows.reduce((s: number, r: any) => s + r.consumptionPerGarment, 0).toFixed(2)
+        ),
+      });
+    }
+
+    for (const smv of smvStyles) {
+      const smvRows = (smv.rows || []).map((r: any, idx: number) => ({
+        sno: idx + 1,
+        operationName: r.operationName || '',
+        machine: r.machine || '',
+        sam: Number(r.sam ?? r.mensSam ?? r.womensSam ?? r.kidsSam ?? 0),
+      }));
+      const operations = smvRows.map((r: any, idx: number) => ({
+        sequence: idx + 1,
+        operationName: r.operationName,
+        machineName: r.machine,
+        skillRequired: 'Intermediate',
+        stitchType: '',
+        workstations: 1,
+      }));
+      items.push({
+        key: `smv-${smv._id}`,
+        sourceType: 'master',
+        sourceId: String(smv._id),
+        sourceBadge: 'SMV Master',
+        label: `${smv.styleNo} — ${smv.styleName} (SMV Master)`,
+        styleNo: smv.styleNo,
+        styleName: smv.styleName,
+        productCategory: smv.productCategory || '',
+        complexity: smv.complexity || '',
+        totalSmv: Number(
+          smv.totalSam ?? smvRows.reduce((s: number, r: any) => s + r.sam, 0).toFixed(2)
+        ),
+        smvRows,
+        operations,
+        threadRows: [],
+        totalThreadPerGarment: 0,
+      });
+    }
+
+    const filtered = search
+      ? items.filter((it) =>
+          [it.styleNo, it.styleName, it.label, it.productCategory, it.complexity]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(search)
+        )
+      : items;
+
+    res.json(filtered);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Download UNIT - 1 (LINE PLAN) sample Excel template matching exact client format
+router.get('/line-plan/template', requireAuth, async (req, res) => {
+  try {
+    const sampleStyleNo = String(req.query.styleNo || '11105291').trim();
+    const sampleOrderQty = Number(req.query.orderQty) || 3000;
+    const sampleIoNo = String(req.query.ioNo || '550').trim();
+    const lineCount = Math.min(12, Math.max(6, Number(req.query.lines) || 6));
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('UNIT - 1 (LINE PLAN)', {
+      views: [{ state: 'frozen', xSplit: 1, ySplit: 2 }],
+    });
+
+    const headerFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBDD6ED' } };
+    const sundayFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7CBAC' } };
+    const greenFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00B04F' } };
+    const yellowFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+    const thinBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FF334155' } },
+      left: { style: 'thin', color: { argb: 'FF334155' } },
+      bottom: { style: 'thin', color: { argb: 'FF334155' } },
+      right: { style: 'thin', color: { argb: 'FF334155' } },
+    };
+
+    // Row 1 & Row 2: DATE (A1:A2)
+    ws.mergeCells('A1:A2');
+    const dateHdr = ws.getCell('A1');
+    dateHdr.value = 'DATE';
+    dateHdr.fill = headerFill;
+    dateHdr.font = { bold: true, size: 11 };
+    dateHdr.alignment = { vertical: 'middle', horizontal: 'center' };
+    dateHdr.border = thinBorder;
+    ws.getColumn(1).width = 14;
+
+    const planCols: number[] = [];
+    let col = 2;
+    for (let i = 1; i <= lineCount; i++) {
+      const startCol = col;
+      const endCol = col + 3;
+      ws.mergeCells(1, startCol, 1, endCol);
+      const lineCell = ws.getCell(1, startCol);
+      lineCell.value = `LINE - ${i}`;
+      lineCell.fill = headerFill;
+      lineCell.font = { bold: true, size: 11 };
+      lineCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      const subHeaders = ['IO.NO', 'STYLE NO', 'ORDER QTY', 'PLAN QTY'];
+      subHeaders.forEach((h, sIdx) => {
+        const c = ws.getCell(2, startCol + sIdx);
+        c.value = h;
+        c.fill = headerFill;
+        c.font = { bold: true, size: 10 };
+        c.alignment = { vertical: 'middle', horizontal: 'center' };
+        c.border = thinBorder;
+        ws.getCell(1, startCol + sIdx).border = thinBorder;
+        ws.getColumn(startCol + sIdx).width = sIdx === 1 ? 15 : 11;
+      });
+      planCols.push(endCol);
+      col += 4;
+    }
+
+    // TOTAL column merged vertically
+    const totalCol = col;
+    ws.mergeCells(1, totalCol, 2, totalCol);
+    const totalHdr = ws.getCell(1, totalCol);
+    totalHdr.value = 'TOTAL';
+    totalHdr.fill = headerFill;
+    totalHdr.font = { bold: true, size: 11 };
+    totalHdr.alignment = { vertical: 'middle', horizontal: 'center' };
+    totalHdr.border = thinBorder;
+    ws.getCell(2, totalCol).border = thinBorder;
+    ws.getColumn(totalCol).width = 12;
+
+    // Sample data rows (starting tomorrow, skipping Sunday as peach row)
+    const dailySample = Math.min(600, sampleOrderQty);
+    let rem = sampleOrderQty;
+    const cursor = new Date();
+    let rowIdx = 3;
+    let addedWorkDays = 0;
+
+    while (addedWorkDays < 6 && rowIdx < 16) {
+      if (cursor.getUTCDay() === 0) {
+        const r = ws.getRow(rowIdx);
+        r.getCell(1).value = 'Sunday';
+        for (let c = 1; c <= totalCol; c++) {
+          r.getCell(c).fill = sundayFill;
+          r.getCell(c).border = thinBorder;
+          r.getCell(c).font = { bold: true };
+          r.getCell(c).alignment = { horizontal: 'center' };
+        }
+        rowIdx++;
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+        continue;
+      }
+
+      const r = ws.getRow(rowIdx);
+      const dateCell = r.getCell(1);
+      dateCell.value = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cursor.getUTCDate()));
+      dateCell.numFmt = 'dd-mmm';
+      dateCell.alignment = { horizontal: 'center' };
+      dateCell.border = thinBorder;
+
+      // Put the open order on LINE - 1
+      if (rem > 0) {
+        const qty = Math.min(rem, dailySample);
+        const vals = [sampleIoNo, sampleStyleNo, sampleOrderQty, qty];
+        vals.forEach((v, idx) => {
+          const cell = r.getCell(2 + idx);
+          cell.value = v;
+          cell.fill = greenFill;
+          cell.border = thinBorder;
+          cell.alignment = { horizontal: 'center' };
+        });
+        rem -= qty;
+      } else {
+        for (let idx = 0; idx < 4; idx++) {
+          r.getCell(2 + idx).border = thinBorder;
+        }
+      }
+
+      // Add a small sample style on LINE - 2 for reference
+      if (addedWorkDays < 3) {
+        const sampleL2 = ['558', 'SAMPLE-STYLE', 1500, 500];
+        sampleL2.forEach((v, idx) => {
+          const cell = r.getCell(6 + idx);
+          cell.value = v;
+          cell.fill = yellowFill;
+          cell.border = thinBorder;
+          cell.alignment = { horizontal: 'center' };
+        });
+      }
+
+      // Empty bordered cells for remaining lines
+      for (let c = 6; c < totalCol; c++) {
+        if (!r.getCell(c).border) r.getCell(c).border = thinBorder;
+      }
+
+      // TOTAL formula
+      const colLetter = (n: number) => {
+        let s = '';
+        let x = n;
+        while (x > 0) {
+          const m = (x - 1) % 26;
+          s = String.fromCharCode(65 + m) + s;
+          x = Math.floor((x - 1) / 26);
+        }
+        return s;
+      };
+      const sumFormula = planCols.map((cn) => `${colLetter(cn)}${rowIdx}`).join('+');
+      const totCell = r.getCell(totalCol);
+      totCell.value = { formula: sumFormula };
+      totCell.fill = greenFill;
+      totCell.font = { bold: true };
+      totCell.alignment = { horizontal: 'center' };
+      totCell.border = thinBorder;
+
+      rowIdx++;
+      addedWorkDays++;
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="line-plan-template.xlsx"');
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Could not generate template' });
+  }
+});
+
+// Upload & parse UNIT - 1 (LINE PLAN) Excel sheet for Editable Preview Popup
+router.post(
+  '/line-plan/parse',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  upload.single('file'),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Please upload a Line Plan Excel (.xlsx / .xls) file.' });
+        return;
+      }
+
+      const targetStyleNo = String(req.body?.styleNo || '').trim();
+      const targetIoNo = String(req.body?.ioNo || '').trim();
+      const normTargetStyle = normalizeStyleKey(targetStyleNo);
+      const normTargetIo = normalizeStyleKey(targetIoNo);
+
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(req.file.buffer as any);
+      const ws =
+        wb.worksheets.find((s) => /line\s*plan/i.test(s.name)) || wb.worksheets[0];
+      if (!ws) {
+        res.status(400).json({ error: 'No worksheets found in the uploaded Excel file.' });
+        return;
+      }
+
+      // Detect line groups from Row 1 + Row 2 sub-headers (IO.NO | STYLE NO | ORDER QTY | PLAN QTY)
+      const lineGroups: Array<{ lineName: string; ioCol: number; styleCol: number; orderQtyCol: number; planQtyCol: number }> = [];
+      const row1 = ws.getRow(1);
+      const row2 = ws.getRow(2);
+      const maxCol = Math.max(ws.columnCount, 30);
+
+      for (let c = 1; c <= maxCol; c++) {
+        const sub = rawExcelText(row2.getCell(c).value).toUpperCase();
+        if (sub.includes('IO') && sub.includes('NO')) {
+          const lineCell = row1.getCell(c);
+          const masterHeader = lineCell.master ? rawExcelText(lineCell.master.value) : rawExcelText(lineCell.value);
+          const lineName = (masterHeader || `LINE - ${lineGroups.length + 1}`).replace(/\s+/g, ' ').trim();
+          lineGroups.push({
+            lineName,
+            ioCol: c,
+            styleCol: c + 1,
+            orderQtyCol: c + 2,
+            planQtyCol: c + 3,
+          });
+          c += 3;
+        }
+      }
+
+      // Fallback: if row 2 headers didn't match "IO.NO", detect merged LINE headers in Row 1
+      if (lineGroups.length === 0) {
+        const seen = new Set<string>();
+        for (let c = 2; c <= maxCol; c += 4) {
+          const h = rawExcelText(row1.getCell(c).value);
+          if (h && !/total/i.test(h) && !seen.has(h)) {
+            seen.add(h);
+            lineGroups.push({
+              lineName: h.replace(/\s+/g, ' ').trim(),
+              ioCol: c,
+              styleCol: c + 1,
+              orderQtyCol: c + 2,
+              planQtyCol: c + 3,
+            });
+          }
+        }
+      }
+
+      if (lineGroups.length === 0) {
+        res.status(400).json({
+          error: 'Could not detect LINE columns in Row 1 / Row 2. Please use the sample Line Plan template format.',
+        });
+        return;
+      }
+
+      const baseYear = new Date().getUTCFullYear();
+      const lastMonth: { val: number | null } = { val: null };
+      const parsedRows: Array<{
+        id: string;
+        date: string;
+        lineName: string;
+        ioNo: string;
+        styleNo: string;
+        orderQty: number;
+        planQty: number;
+        isMatchedOrder: boolean;
+      }> = [];
+
+      const linesSet = new Set<string>();
+      const stylesSet = new Set<string>();
+
+      for (let r = 3; r <= ws.rowCount; r++) {
+        const row = ws.getRow(r);
+        const dateIso = parseLinePlanDate(row.getCell(1).value, baseYear, lastMonth);
+        if (!dateIso) continue;
+
+        for (const lg of lineGroups) {
+          const ioNo = rawExcelText(row.getCell(lg.ioCol).value);
+          const styleNo = rawExcelText(row.getCell(lg.styleCol).value);
+          const orderQty = Number(rawExcelText(row.getCell(lg.orderQtyCol).value).replace(/,/g, '')) || 0;
+          const planQty = Number(rawExcelText(row.getCell(lg.planQtyCol).value).replace(/,/g, '')) || 0;
+
+          if (!styleNo && !ioNo && planQty <= 0) continue;
+
+          const normRowStyle = normalizeStyleKey(styleNo);
+          const normRowIo = normalizeStyleKey(ioNo);
+          const isMatchedOrder = Boolean(
+            (normTargetStyle && normRowStyle && (normRowStyle === normTargetStyle || normRowStyle.includes(normTargetStyle) || normTargetStyle.includes(normRowStyle))) ||
+            (normTargetIo && normRowIo && normRowIo === normTargetIo)
+          );
+
+          linesSet.add(lg.lineName);
+          if (styleNo) stylesSet.add(styleNo);
+
+          parsedRows.push({
+            id: `lp-${r}-${lg.ioCol}`,
+            date: dateIso,
+            lineName: lg.lineName,
+            ioNo,
+            styleNo,
+            orderQty,
+            planQty,
+            isMatchedOrder,
+          });
+        }
+      }
+
+      if (parsedRows.length === 0) {
+        res.status(400).json({ error: 'No valid daily line plan rows found in the uploaded sheet.' });
+        return;
+      }
+
+      res.json({
+        sheetName: ws.name,
+        totalRows: parsedRows.length,
+        matchedCount: parsedRows.filter((r) => r.isMatchedOrder).length,
+        linesFound: Array.from(linesSet),
+        stylesFound: Array.from(stylesSet),
+        rows: parsedRows,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Failed to parse Line Plan Excel sheet' });
     }
   }
 );
