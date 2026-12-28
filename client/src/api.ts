@@ -35,3 +35,44 @@ export async function downloadFile(url: string, filename: string) {
   link.remove();
   window.URL.revokeObjectURL(blobUrl);
 }
+
+export interface ExportColumnDef {
+  header: string;
+  width?: number;
+  align?: 'left' | 'center' | 'right';
+}
+
+export interface TableExportPayload {
+  title: string;
+  subtitle?: string;
+  filtersSummary?: string;
+  fileName: string;
+  columns: ExportColumnDef[];
+  rows: Array<Array<string | number | null | undefined>>;
+  totalsRow?: Array<string | number | null | undefined>;
+}
+
+export async function postDownloadFile(url: string, body: TableExportPayload, filename: string) {
+  try {
+    const res = await api.post(url, body, { responseType: 'blob' });
+    const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  } catch (err: any) {
+    if (err?.response?.data instanceof Blob) {
+      const txt = await err.response.data.text();
+      try {
+        const parsed = JSON.parse(txt);
+        throw new Error(parsed.error || 'Download failed');
+      } catch {
+        throw new Error(txt || 'Download failed');
+      }
+    }
+    throw err;
+  }
+}

@@ -38,10 +38,11 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../api';
+import { api, TableExportPayload } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { ExcelSheetPage } from './ExcelSheetPage';
 import { LinePlanSheetView } from '../components/LinePlanSheetView';
+import { PageExportButtons } from '../components/PageExportButtons';
 
 const DARK_STYLE_PALETTE = [
   '#1E3A8A', // Deep Navy Blue
@@ -89,8 +90,15 @@ export const ProductionPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [dockSearch, setDockSearch] = useState('');
+  const [ganttSearch, setGanttSearch] = useState('');
+  const [ganttLineFilter, setGanttLineFilter] = useState<string>('');
+  const [ganttBuyerFilter, setGanttBuyerFilter] = useState<string>('');
+  const [ganttStatusFilter, setGanttStatusFilter] = useState<string>('');
+  const [ganttDateFrom, setGanttDateFrom] = useState<string>('');
+  const [ganttDateTo, setGanttDateTo] = useState<string>('');
   const [lineCaps, setLineCaps] = useState<Record<string, number>>({});
   const [dragPayload, setDragPayload] = useState<{ order: any; dailyCapacity: number } | null>(null);
+  const [dragOverCell, setDragOverCell] = useState<{ lineId: string; dateIso: string } | null>(null);
   const [editingBar, setEditingBar] = useState<any | null>(null);
   const [alarm, setAlarm] = useState<AlarmState | null>(null);
   const [overlapWarn, setOverlapWarn] = useState<{
@@ -254,7 +262,11 @@ export const ProductionPage: React.FC = () => {
   const scheduleMutation = useMutation({
     mutationFn: (payload: any) => api.post('/planning-management/production-board/schedule', payload),
     onSuccess: (_res, vars) => {
-      message.success(vars.unschedule ? 'Moved back to Upcoming Styles Dock' : 'Production schedule updated!');
+      message.success(
+        vars.unschedule
+          ? 'Moved back to Upcoming Styles Dock'
+          : 'Perfectly placed! On-time schedule saved.'
+      );
       queryClient.invalidateQueries({ queryKey: ['production-board'] });
       queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
@@ -409,6 +421,103 @@ export const ProductionPage: React.FC = () => {
     );
   }, [dockOrders, dockSearch]);
 
+  const ganttBuyerOptions = useMemo(
+    () => Array.from(new Set(scheduledBars.map((b) => b.buyerName).filter(Boolean))).sort().map((v) => ({ value: v, label: v })),
+    [scheduledBars]
+  );
+
+  const lineLabelById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const l of lines) m.set(String(l._id), `${l.lineCode} (${l.name})`);
+    return m;
+  }, [lines]);
+
+  const filteredBars = useMemo(() => {
+    const q = ganttSearch.trim().toLowerCase();
+    return scheduledBars.filter((b) => {
+      if (ganttLineFilter && String(b.sewingLineId) !== ganttLineFilter) return false;
+      if (ganttBuyerFilter && b.buyerName !== ganttBuyerFilter) return false;
+      if (ganttStatusFilter === 'on-time' && b.status !== 'on-time') return false;
+      if (ganttStatusFilter === 'tight' && b.status !== 'tight') return false;
+      if (ganttStatusFilter === 'delayed' && b.status !== 'delayed') return false;
+      if (ganttStatusFilter === 'late-start' && !(Number(b.lateStartDays) > 0)) return false;
+      if (ganttDateFrom && b.endDate < ganttDateFrom) return false;
+      if (ganttDateTo && b.startDate > ganttDateTo) return false;
+      if (!q) return true;
+      return `${b.styleNo} ${b.internalOrderNo} ${b.buyerName} ${b.sewingLineName || ''}`.toLowerCase().includes(q);
+    });
+  }, [scheduledBars, ganttSearch, ganttLineFilter, ganttBuyerFilter, ganttStatusFilter, ganttDateFrom, ganttDateTo]);
+
+  const visibleLines = useMemo(
+    () => (ganttLineFilter ? lines.filter((l) => String(l._id) === ganttLineFilter) : lines),
+    [lines, ganttLineFilter]
+  );
+
+  const hasGanttFilters = Boolean(ganttSearch || ganttLineFilter || ganttBuyerFilter || ganttStatusFilter || ganttDateFrom || ganttDateTo);
+
+  const buildProductionExport = (): TableExportPayload => {
+    const parts: string[] = [];
+    if (whatIfMode) parts.push(`What-If (+${simExtraOps} ops, +${simOvertimeHrs}h OT)`);
+    if (ganttSearch) parts.push(`Search: ${ganttSearch}`);
+    if (ganttLineFilter) parts.push(`Line: ${lineLabelById.get(ganttLineFilter) || ganttLineFilter}`);
+    if (ganttBuyerFilter) parts.push(`Buyer: ${ganttBuyerFilter}`);
+    if (ganttStatusFilter) parts.push(`Status: ${ganttStatusFilter}`);
+    if (ganttDateFrom || ganttDateTo) parts.push(`Dates: ${ganttDateFrom || 'Any'} to ${ganttDateTo || 'Any'}`);
+
+    const sorted = [...filteredBars].sort(
+      (a, b) =>
+        String(lineLabelById.get(String(a.sewingLineId)) || '').localeCompare(
+          String(lineLabelById.get(String(b.sewingLineId)) || '')
+        ) || String(a.startDate).localeCompare(String(b.startDate))
+    );
+    const totalQty = sorted.reduce((s, b) => s + (Number(b.totalQuantity) || 0), 0);
+
+    return {
+      title: 'Production Schedule Report — Sewing',
+      subtitle: whatIfMode ? 'Smart Production Planning Tool (SIMULATED PREVIEW)' : 'Smart Production Planning Tool',
+      filtersSummary: parts.length > 0 ? parts.join(' · ') : 'All Scheduled Bars',
+      fileName: `production-schedule-${new Date().toISOString().slice(0, 10)}`,
+      columns: [
+        { header: 'Line', width: 16 },
+        { header: 'Order No', width: 14 },
+        { header: 'Buyer', width: 11 },
+        { header: 'Style No', width: 12 },
+        { header: 'Qty (pcs)', width: 10, align: 'right' },
+        { header: 'Cap/Day', width: 9, align: 'right' },
+        { header: 'SMV', width: 7, align: 'right' },
+        { header: 'Start Date', width: 11, align: 'center' },
+        { header: 'End Date', width: 11, align: 'center' },
+        { header: 'Days', width: 7, align: 'center' },
+        { header: 'Delivery', width: 11, align: 'center' },
+        { header: 'Buffer (d)', width: 9, align: 'center' },
+        { header: 'Late / Ext', width: 12, align: 'center' },
+        { header: 'Status', width: 11, align: 'center' },
+      ],
+      rows: sorted.map((b) => {
+        const flags: string[] = [];
+        if (Number(b.lateStartDays) > 0) flags.push(`Late +${b.lateStartDays}d`);
+        if (Number(b.extendedDays) > 0) flags.push(`Ext +${b.extendedDays}d`);
+        return [
+          lineLabelById.get(String(b.sewingLineId)) || b.sewingLineName || '',
+          b.internalOrderNo,
+          b.buyerName,
+          b.styleNo,
+          Number(b.totalQuantity) || 0,
+          Number(b.dailyCapacity) || 0,
+          Number(b.totalSmv) || 0,
+          b.startDate || '',
+          b.endDate || '',
+          Number(b.durationDays) || 0,
+          b.deliveryDate || '',
+          b.bufferDays ?? '',
+          flags.join(', ') || '—',
+          b.status === 'delayed' ? 'Delayed' : b.status === 'tight' ? 'Tight' : 'On Time',
+        ];
+      }),
+      totalsRow: ['TOTAL', `${sorted.length} bars`, '', '', totalQty, '', '', '', '', '', '', '', '', ''],
+    };
+  };
+
   const handleAutoSchedule = (order: any) => {
     const activeLines = lines.filter((l) => l.status === 'Active');
     if (activeLines.length === 0) {
@@ -523,6 +632,10 @@ export const ProductionPage: React.FC = () => {
                 key={o.orderId}
                 draggable
                 onDragStart={() => setDragPayload({ order: o, dailyCapacity: o.defaultCapacity || 600 })}
+                onDragEnd={() => {
+                  setDragPayload(null);
+                  setDragOverCell(null);
+                }}
                 style={{
                   minWidth: 220,
                   border: '1px solid #E2E8F0',
@@ -739,6 +852,103 @@ export const ProductionPage: React.FC = () => {
           </Space>
         </div>
 
+        {/* Inline Production Filters & PDF / Excel Downloads */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '10px 20px',
+            borderBottom: '1px solid #EDF2F7',
+            background: '#F8FAFC',
+          }}
+        >
+          <Space wrap size={8}>
+            <Input
+              allowClear
+              size="small"
+              prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+              placeholder="Search style, order, buyer..."
+              value={ganttSearch}
+              onChange={(e) => setGanttSearch(e.target.value)}
+              style={{ width: 195 }}
+            />
+            <Select
+              allowClear
+              size="small"
+              placeholder="All Lines"
+              value={ganttLineFilter || undefined}
+              onChange={(v) => setGanttLineFilter(v || '')}
+              style={{ width: 145 }}
+              options={lines.map((l) => ({ value: String(l._id), label: `${l.lineCode} · ${l.name}` }))}
+            />
+            <Select
+              allowClear
+              size="small"
+              placeholder="All Buyers"
+              value={ganttBuyerFilter || undefined}
+              onChange={(v) => setGanttBuyerFilter(v || '')}
+              style={{ width: 120 }}
+              options={ganttBuyerOptions}
+            />
+            <Select
+              allowClear
+              size="small"
+              placeholder="All Status"
+              value={ganttStatusFilter || undefined}
+              onChange={(v) => setGanttStatusFilter(v || '')}
+              style={{ width: 120 }}
+              options={[
+                { value: 'on-time', label: 'On Time' },
+                { value: 'tight', label: 'Tight (0–2d)' },
+                { value: 'delayed', label: 'Delayed' },
+                { value: 'late-start', label: 'Late Start' },
+              ]}
+            />
+            <Input
+              size="small"
+              type="date"
+              value={ganttDateFrom}
+              onChange={(e) => setGanttDateFrom(e.target.value)}
+              title="Schedule From Date"
+              style={{ width: 132 }}
+            />
+            <Input
+              size="small"
+              type="date"
+              value={ganttDateTo}
+              onChange={(e) => setGanttDateTo(e.target.value)}
+              title="Schedule To Date"
+              style={{ width: 132 }}
+            />
+            {hasGanttFilters && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  setGanttSearch('');
+                  setGanttLineFilter('');
+                  setGanttBuyerFilter('');
+                  setGanttStatusFilter('');
+                  setGanttDateFrom('');
+                  setGanttDateTo('');
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </Space>
+
+          <Space size={8} wrap>
+            <Tag style={{ margin: 0, background: '#E6F2F5', borderColor: '#B5D2D9', color: '#0F4C5C' }}>
+              {filteredBars.length} scheduled
+            </Tag>
+            <PageExportButtons size="small" buildPayload={buildProductionExport} disabled={isLoading} />
+          </Space>
+        </div>
+
         <table style={{ borderCollapse: 'collapse', width: 'max-content', minWidth: '100%' }}>
           <thead>
             <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
@@ -782,9 +992,9 @@ export const ProductionPage: React.FC = () => {
           </thead>
 
           <tbody>
-            {lines.map((line) => {
+            {visibleLines.map((line) => {
               const capVal = lineCaps[line._id] ?? line.dailyCapacity ?? 720;
-              const lineBarsRaw = scheduledBars
+              const lineBarsRaw = filteredBars
                 .filter((b) => b.sewingLineId === line._id)
                 .sort(
                   (a, b) =>
@@ -864,9 +1074,20 @@ export const ProductionPage: React.FC = () => {
                       <td
                         key={d.iso}
                         onDragOver={(e) => {
-                          if (!d.isOff) e.preventDefault();
+                          if (!d.isOff) {
+                            e.preventDefault();
+                            if (dragOverCell?.lineId !== line._id || dragOverCell?.dateIso !== d.iso) {
+                              setDragOverCell({ lineId: line._id, dateIso: d.iso });
+                            }
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverCell?.lineId === line._id && dragOverCell?.dateIso === d.iso) {
+                            setDragOverCell(null);
+                          }
                         }}
                         onDrop={() => {
+                          setDragOverCell(null);
                           if (d.isOff || !dragPayload) return;
                           tryPlaceOrder(dragPayload.order, line, d.iso, capVal);
                           setDragPayload(null);
@@ -876,9 +1097,17 @@ export const ProductionPage: React.FC = () => {
                           verticalAlign: 'middle',
                           position: 'relative',
                           borderRight: '1px solid #F1F5F9',
-                          background: d.isOff
-                            ? 'repeating-linear-gradient(-45deg, #F8FAFC, #F8FAFC 4px, #E2E8F0 4px, #E2E8F0 6px)'
-                            : '#FFFFFF',
+                          outline:
+                            dragOverCell?.lineId === line._id && dragOverCell?.dateIso === d.iso
+                              ? '2px dashed #2563EB'
+                              : undefined,
+                          outlineOffset: -2,
+                          background:
+                            dragOverCell?.lineId === line._id && dragOverCell?.dateIso === d.iso
+                              ? '#EFF6FF'
+                              : d.isOff
+                              ? 'repeating-linear-gradient(-45deg, #F8FAFC, #F8FAFC 4px, #E2E8F0 4px, #E2E8F0 6px)'
+                              : '#FFFFFF',
                         }}
                       >
                         {barStartingHere.map((bar: any) => {

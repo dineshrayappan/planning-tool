@@ -196,3 +196,33 @@ body {
 .alarm-pulse-badge {
   animation: alarmPulseRing 1.8s infinite;
 }
+
+/* Center all Ant Design notification toast messages in the middle of the application */
+.ant-message {
+  top: 50% !important;
+  left: 50% !important;
+  right: auto !important;
+  bottom: auto !important;
+  transform: translate(-50%, -50%) !important;
+  width: auto !important;
+  max-width: min(90vw, 480px) !important;
+  z-index: 10050 !important;
+  pointer-events: none !important;
+}
+
+.ant-message .ant-message-notice-wrapper {
+  text-align: center !important;
+}
+
+.ant-message .ant-message-notice-content {
+  padding: 14px 24px !important;
+  border-radius: 12px !important;
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: #0F172A !important;
+  background: #FFFFFF !important;
+  border: 1px solid #CBD5E1 !important;
+  box-shadow: 0 22px 55px rgba(15, 23, 42, 0.24) !important;
+  margin-bottom: 8px !important;
+  pointer-events: auto !important;
+}

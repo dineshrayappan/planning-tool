@@ -237,8 +237,10 @@ router.get('/orders', requireAuth, async (req, res) => {
               savedBy: p.savedBy,
               sewingLineName: p.sewingPlan?.sewingLineName || '',
               sewingStartDate: p.sewingPlan?.plannedStartDate || '',
+              sewingEndDate: p.sewingPlan?.plannedEndDate || '',
               cuttingTableName: p.cuttingPlan?.cuttingTableName || '',
               cuttingStartDate: p.cuttingPlan?.cuttingStartDate || '',
+              cuttingEndDate: p.cuttingPlan?.cuttingEndDate || '',
             }
           : masterStyleSmv > 0
           ? {
@@ -251,8 +253,10 @@ router.get('/orders', requireAuth, async (req, res) => {
               totalThreadPerGarment: 0,
               sewingLineName: '',
               sewingStartDate: '',
+              sewingEndDate: '',
               cuttingTableName: '',
               cuttingStartDate: '',
+              cuttingEndDate: '',
             }
           : null,
       };

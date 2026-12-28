@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Card,
   Table,
@@ -33,15 +33,22 @@ import {
   EyeOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, downloadFile } from '../api';
+import { api, downloadFile, TableExportPayload } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
+import { PageExportButtons } from '../components/PageExportButtons';
 
 export const OrdersPage: React.FC = () => {
   const { selectedFactoryId, user } = useAuth();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [buyerFilter, setBuyerFilter] = useState<string>('');
+  const [seasonFilter, setSeasonFilter] = useState<string>('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('');
+  const [complexityFilter, setComplexityFilter] = useState<string>('');
+  const [shipFrom, setShipFrom] = useState<string>('');
+  const [shipTo, setShipTo] = useState<string>('');
   const [createOpen, setCreateOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<any | null>(null);
   const [viewingOrder, setViewingOrder] = useState<any | null>(null);
@@ -83,6 +90,82 @@ export const OrdersPage: React.FC = () => {
     queryKey: ['factories-selector'],
     queryFn: async () => (await api.get('/masters/factories')).data,
   });
+
+  const buyerOptions = useMemo(
+    () => Array.from(new Set(orders.map((o: any) => o.buyerName).filter(Boolean))).sort().map((v) => ({ value: v, label: v })),
+    [orders]
+  );
+  const seasonOptions = useMemo(
+    () => Array.from(new Set(['Spring', 'Summer', 'Fall', 'Winter', ...orders.map((o: any) => o.season).filter(Boolean)])).map((v) => ({ value: v, label: v })),
+    [orders]
+  );
+  const categoryOptions = useMemo(
+    () => Array.from(new Set(['Men', 'Women', 'Kids', 'Babies', ...orders.map((o: any) => o.productCategory).filter(Boolean)])).map((v) => ({ value: v, label: v })),
+    [orders]
+  );
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((o: any) => {
+      if (buyerFilter && o.buyerName !== buyerFilter) return false;
+      if (seasonFilter && o.season !== seasonFilter) return false;
+      if (categoryFilter && o.productCategory !== categoryFilter) return false;
+      if (complexityFilter && o.complexity !== complexityFilter) return false;
+      if (shipFrom && (!o.shipmentDate || o.shipmentDate < shipFrom)) return false;
+      if (shipTo && (!o.shipmentDate || o.shipmentDate > shipTo)) return false;
+      return true;
+    });
+  }, [orders, buyerFilter, seasonFilter, categoryFilter, complexityFilter, shipFrom, shipTo]);
+
+  const hasExtraOrderFilters = Boolean(search || statusFilter || buyerFilter || seasonFilter || categoryFilter || complexityFilter || shipFrom || shipTo);
+
+  const buildOrdersExport = (): TableExportPayload => {
+    const parts: string[] = [];
+    if (search) parts.push(`Search: ${search}`);
+    if (statusFilter) parts.push(`Status: ${statusFilter}`);
+    if (buyerFilter) parts.push(`Buyer: ${buyerFilter}`);
+    if (seasonFilter) parts.push(`Season: ${seasonFilter}`);
+    if (categoryFilter) parts.push(`Category: ${categoryFilter}`);
+    if (complexityFilter) parts.push(`Complexity: ${complexityFilter}`);
+    if (shipFrom || shipTo) parts.push(`Ship: ${shipFrom || 'Any'} to ${shipTo || 'Any'}`);
+    const totalQty = filteredOrders.reduce((s: number, o: any) => s + (Number(o.totalQuantity) || 0), 0);
+    return {
+      title: 'Orders Report',
+      subtitle: 'Smart Production Planning Tool',
+      filtersSummary: parts.length > 0 ? parts.join(' · ') : 'All Orders',
+      fileName: `orders-report-${new Date().toISOString().slice(0, 10)}`,
+      columns: [
+        { header: 'Order No', width: 15 },
+        { header: 'Buyer', width: 13 },
+        { header: 'PO No', width: 15 },
+        { header: 'Style No', width: 13 },
+        { header: 'Description', width: 22 },
+        { header: 'Category', width: 10, align: 'center' },
+        { header: 'Complexity', width: 10, align: 'center' },
+        { header: 'Season', width: 9, align: 'center' },
+        { header: 'Colours', width: 18 },
+        { header: 'Qty (pcs)', width: 11, align: 'right' },
+        { header: 'Order Date', width: 12, align: 'center' },
+        { header: 'Ship Date', width: 12, align: 'center' },
+        { header: 'Status', width: 13, align: 'center' },
+      ],
+      rows: filteredOrders.map((o: any) => [
+        o.internalOrderNo,
+        o.buyerName,
+        o.buyerPoNo,
+        o.styleNo,
+        o.styleDescription || '',
+        o.productCategory || '',
+        o.complexity || '',
+        o.season || '',
+        (o.colourSizeMatrix || []).map((c: any) => `${c.colour}: ${c.colourTotal}`).join(', '),
+        Number(o.totalQuantity) || 0,
+        o.orderDate || '',
+        o.shipmentDate || '',
+        o.status || '',
+      ]),
+      totalsRow: ['TOTAL', `${filteredOrders.length} orders`, '', '', '', '', '', '', '', totalQty, '', '', ''],
+    };
+  };
 
   const createMutation = useMutation({
     mutationFn: (payload: any) =>
@@ -229,35 +312,112 @@ export const OrdersPage: React.FC = () => {
       </div>
 
       <Card className="stat-card">
-        <Space style={{ marginBottom: 16 }} wrap>
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="Search order, buyer, PO, style..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 280 }}
-          />
-          <Select
-            allowClear
-            placeholder="All Statuses"
-            value={statusFilter || undefined}
-            onChange={(v) => setStatusFilter(v || '')}
-            style={{ width: 180 }}
-            options={[
-              { value: 'Draft Review', label: 'Draft Review' },
-              { value: 'Approved', label: 'Approved' },
-              { value: 'In Planning', label: 'In Planning' },
-              { value: 'In Production', label: 'In Production' },
-              { value: 'Completed', label: 'Completed' },
-            ]}
-          />
-        </Space>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+          <Space wrap size={8}>
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="Search order, buyer, PO, style..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ width: 220 }}
+            />
+            <Select
+              allowClear
+              placeholder="All Statuses"
+              value={statusFilter || undefined}
+              onChange={(v) => setStatusFilter(v || '')}
+              style={{ width: 145 }}
+              options={[
+                { value: 'Draft Review', label: 'Draft Review' },
+                { value: 'Approved', label: 'Approved' },
+                { value: 'In Planning', label: 'In Planning' },
+                { value: 'In Production', label: 'In Production' },
+                { value: 'Completed', label: 'Completed' },
+              ]}
+            />
+            <Select
+              allowClear
+              placeholder="Buyer"
+              value={buyerFilter || undefined}
+              onChange={(v) => setBuyerFilter(v || '')}
+              style={{ width: 130 }}
+              options={buyerOptions}
+            />
+            <Select
+              allowClear
+              placeholder="Season"
+              value={seasonFilter || undefined}
+              onChange={(v) => setSeasonFilter(v || '')}
+              style={{ width: 115 }}
+              options={seasonOptions}
+            />
+            <Select
+              allowClear
+              placeholder="Category"
+              value={categoryFilter || undefined}
+              onChange={(v) => setCategoryFilter(v || '')}
+              style={{ width: 115 }}
+              options={categoryOptions}
+            />
+            <Select
+              allowClear
+              placeholder="Complexity"
+              value={complexityFilter || undefined}
+              onChange={(v) => setComplexityFilter(v || '')}
+              style={{ width: 120 }}
+              options={[
+                { value: 'Basic', label: 'Basic' },
+                { value: 'Medium', label: 'Medium' },
+                { value: 'Hard', label: 'Hard' },
+              ]}
+            />
+            <Input
+              type="date"
+              value={shipFrom}
+              onChange={(e) => setShipFrom(e.target.value)}
+              title="Shipment Date From"
+              style={{ width: 138 }}
+            />
+            <Input
+              type="date"
+              value={shipTo}
+              onChange={(e) => setShipTo(e.target.value)}
+              title="Shipment Date To"
+              style={{ width: 138 }}
+            />
+            {hasExtraOrderFilters && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('');
+                  setBuyerFilter('');
+                  setSeasonFilter('');
+                  setCategoryFilter('');
+                  setComplexityFilter('');
+                  setShipFrom('');
+                  setShipTo('');
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </Space>
+
+          <Space size={8} wrap>
+            <Tag style={{ margin: 0, background: '#E6F2F5', borderColor: '#B5D2D9', color: '#0F4C5C' }}>
+              {filteredOrders.length} orders
+            </Tag>
+            <PageExportButtons buildPayload={buildOrdersExport} disabled={isLoading} />
+          </Space>
+        </div>
 
         <Table
           loading={isLoading}
           rowKey="_id"
-          dataSource={orders}
+          dataSource={filteredOrders}
           pagination={{ pageSize: 10 }}
           scroll={{ x: 1020 }}
           onRow={(record: any) => ({

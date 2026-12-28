@@ -37,9 +37,10 @@ import {
   DownloadOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, downloadFile } from '../api';
+import { api, downloadFile, TableExportPayload } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
+import { PageExportButtons } from '../components/PageExportButtons';
 
 const CATEGORIES = ['Kids', 'Women', 'Men', 'Babies'] as const;
 const COMPLEXITIES = ['Basic', 'Medium', 'Hard'] as const;
@@ -52,6 +53,12 @@ export const PlanningManagementPage: React.FC = () => {
   const [obFilter, setObFilter] = useState<'all' | 'ob' | 'non_ob'>('all');
   const [sewingFilter, setSewingFilter] = useState<'all' | 'ob_non_sewing' | 'ob_sewing'>('all');
   const [cuttingFilter, setCuttingFilter] = useState<'all' | 'cutting' | 'non_cutting'>('all');
+  const [buyerFilter, setBuyerFilter] = useState<string>('');
+  const [seasonFilter, setSeasonFilter] = useState<string>('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('');
+  const [complexityFilter, setComplexityFilter] = useState<string>('');
+  const [shipFrom, setShipFrom] = useState<string>('');
+  const [shipTo, setShipTo] = useState<string>('');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   // Editable state inside the Order Planning Sheet drawer
@@ -971,6 +978,15 @@ export const PlanningManagementPage: React.FC = () => {
     };
   }, [orders]);
 
+  const pmBuyerOptions = useMemo(
+    () => Array.from(new Set(orders.map((o: any) => o.buyerName).filter(Boolean))).sort().map((v) => ({ value: v, label: v })),
+    [orders]
+  );
+  const pmSeasonOptions = useMemo(
+    () => Array.from(new Set(['Spring', 'Summer', 'Fall', 'Winter', ...orders.map((o: any) => o.season).filter(Boolean)])).map((v) => ({ value: v, label: v })),
+    [orders]
+  );
+
   const filteredOrders = useMemo(
     () =>
       orders.filter((o: any) => {
@@ -981,10 +997,77 @@ export const PlanningManagementPage: React.FC = () => {
         if (sewingFilter === 'ob_sewing' && !(isOb && o.hasSewingPlan)) return false;
         if (cuttingFilter === 'cutting' && !o.hasCuttingPlan) return false;
         if (cuttingFilter === 'non_cutting' && o.hasCuttingPlan) return false;
+        if (buyerFilter && o.buyerName !== buyerFilter) return false;
+        if (seasonFilter && o.season !== seasonFilter) return false;
+        if (categoryFilter && o.productCategory !== categoryFilter) return false;
+        if (complexityFilter && o.complexity !== complexityFilter) return false;
+        if (shipFrom && (!o.shipmentDate || o.shipmentDate < shipFrom)) return false;
+        if (shipTo && (!o.shipmentDate || o.shipmentDate > shipTo)) return false;
         return true;
       }),
-    [orders, obFilter, sewingFilter, cuttingFilter]
+    [orders, obFilter, sewingFilter, cuttingFilter, buyerFilter, seasonFilter, categoryFilter, complexityFilter, shipFrom, shipTo]
   );
+
+  const hasExtraPmFilters = Boolean(search || obFilter !== 'all' || sewingFilter !== 'all' || cuttingFilter !== 'all' || buyerFilter || seasonFilter || categoryFilter || complexityFilter || shipFrom || shipTo);
+
+  const buildPmExport = (): TableExportPayload => {
+    const parts: string[] = [];
+    if (search) parts.push(`Search: ${search}`);
+    if (obFilter !== 'all') parts.push(`OB: ${obFilter}`);
+    if (sewingFilter !== 'all') parts.push(`Plan: ${sewingFilter}`);
+    if (cuttingFilter !== 'all') parts.push(`Cut: ${cuttingFilter}`);
+    if (buyerFilter) parts.push(`Buyer: ${buyerFilter}`);
+    if (seasonFilter) parts.push(`Season: ${seasonFilter}`);
+    if (categoryFilter) parts.push(`Category: ${categoryFilter}`);
+    if (complexityFilter) parts.push(`Complexity: ${complexityFilter}`);
+    if (shipFrom || shipTo) parts.push(`Ship: ${shipFrom || 'Any'} to ${shipTo || 'Any'}`);
+    const totalQty = filteredOrders.reduce((s: number, o: any) => s + (Number(o.totalQuantity) || 0), 0);
+    return {
+      title: 'Planning Management Report',
+      subtitle: 'Smart Production Planning Tool',
+      filtersSummary: parts.length > 0 ? parts.join(' · ') : 'All Orders',
+      fileName: `planning-management-report-${new Date().toISOString().slice(0, 10)}`,
+      columns: [
+        { header: 'Order No', width: 14 },
+        { header: 'Buyer', width: 11 },
+        { header: 'PO No', width: 14 },
+        { header: 'Style', width: 12 },
+        { header: 'Category', width: 9, align: 'center' },
+        { header: 'Complexity', width: 9, align: 'center' },
+        { header: 'Season', width: 8, align: 'center' },
+        { header: 'Qty (pcs)', width: 10, align: 'right' },
+        { header: 'OB Status', width: 11, align: 'center' },
+        { header: 'SMV', width: 8, align: 'right' },
+        { header: 'Sewing Line', width: 14 },
+        { header: 'Sew Start', width: 11, align: 'center' },
+        { header: 'Sew End', width: 11, align: 'center' },
+        { header: 'Cutting Table', width: 13 },
+        { header: 'Cut Start', width: 11, align: 'center' },
+        { header: 'Cut End', width: 11, align: 'center' },
+        { header: 'Ship Date', width: 11, align: 'center' },
+      ],
+      rows: filteredOrders.map((o: any) => [
+        o.internalOrderNo,
+        o.buyerName,
+        o.buyerPoNo,
+        o.styleNo,
+        o.productCategory || '',
+        o.complexity || '',
+        o.season || '',
+        Number(o.totalQuantity) || 0,
+        o.planningStatus === 'Saved' ? 'Saved' : 'Not Saved',
+        Number(o.planningProfile?.totalSmv) || 0,
+        o.planningProfile?.sewingLineName || '',
+        o.planningProfile?.sewingStartDate || '',
+        o.planningProfile?.sewingEndDate || '',
+        o.planningProfile?.cuttingTableName || '',
+        o.planningProfile?.cuttingStartDate || '',
+        o.planningProfile?.cuttingEndDate || '',
+        o.shipmentDate || '',
+      ]),
+      totalsRow: ['TOTAL', `${filteredOrders.length} orders`, '', '', '', '', '', totalQty, '', '', '', '', '', '', '', '', ''],
+    };
+  };
 
   return (
     <div>
@@ -999,20 +1082,20 @@ export const PlanningManagementPage: React.FC = () => {
 
       {/* Filters */}
       <Card className="stat-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
-          <Space wrap>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+          <Space wrap size={8}>
             <Input
               allowClear
               prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
               placeholder="Search order no, buyer, style..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              style={{ width: 260 }}
+              style={{ width: 220 }}
             />
             <Select
               value={obFilter}
               onChange={(v) => setObFilter(v)}
-              style={{ width: 175 }}
+              style={{ width: 155 }}
               options={[
                 { value: 'all', label: `Total Orders (${pmFilterCounts.total})` },
                 { value: 'ob', label: `OB (${pmFilterCounts.ob})` },
@@ -1022,7 +1105,7 @@ export const PlanningManagementPage: React.FC = () => {
             <Select
               value={sewingFilter}
               onChange={(v) => setSewingFilter(v)}
-              style={{ width: 205 }}
+              style={{ width: 185 }}
               options={[
                 { value: 'all', label: `All Plans (${pmFilterCounts.total})` },
                 { value: 'ob_non_sewing', label: `OB + Non Sewing (${pmFilterCounts.obNonSewing})` },
@@ -1032,7 +1115,7 @@ export const PlanningManagementPage: React.FC = () => {
             <Select
               value={cuttingFilter}
               onChange={(v) => setCuttingFilter(v)}
-              style={{ width: 190 }}
+              style={{ width: 175 }}
               options={[
                 { value: 'all', label: `Total (Cutting) (${pmFilterCounts.total})` },
                 { value: 'cutting', label: `Cutting (${pmFilterCounts.cutting})` },
@@ -1040,7 +1123,83 @@ export const PlanningManagementPage: React.FC = () => {
               ]}
             />
           </Space>
-          <Space size={10} wrap style={{ fontSize: 12 }}>
+          <Space size={8} wrap>
+            <Tag style={{ margin: 0, background: '#E6F2F5', borderColor: '#B5D2D9', color: '#0F4C5C' }}>
+              {filteredOrders.length} orders
+            </Tag>
+            <PageExportButtons buildPayload={buildPmExport} disabled={isLoading} />
+          </Space>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+          <Space wrap size={8}>
+            <Select
+              allowClear
+              placeholder="Buyer"
+              value={buyerFilter || undefined}
+              onChange={(v) => setBuyerFilter(v || '')}
+              style={{ width: 130 }}
+              options={pmBuyerOptions}
+            />
+            <Select
+              allowClear
+              placeholder="Season"
+              value={seasonFilter || undefined}
+              onChange={(v) => setSeasonFilter(v || '')}
+              style={{ width: 115 }}
+              options={pmSeasonOptions}
+            />
+            <Select
+              allowClear
+              placeholder="Category"
+              value={categoryFilter || undefined}
+              onChange={(v) => setCategoryFilter(v || '')}
+              style={{ width: 115 }}
+              options={CATEGORIES.map((c) => ({ value: c, label: c }))}
+            />
+            <Select
+              allowClear
+              placeholder="Complexity"
+              value={complexityFilter || undefined}
+              onChange={(v) => setComplexityFilter(v || '')}
+              style={{ width: 120 }}
+              options={COMPLEXITIES.map((c) => ({ value: c, label: c }))}
+            />
+            <Input
+              type="date"
+              value={shipFrom}
+              onChange={(e) => setShipFrom(e.target.value)}
+              title="Shipment Date From"
+              style={{ width: 138 }}
+            />
+            <Input
+              type="date"
+              value={shipTo}
+              onChange={(e) => setShipTo(e.target.value)}
+              title="Shipment Date To"
+              style={{ width: 138 }}
+            />
+            {hasExtraPmFilters && (
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  setSearch('');
+                  setObFilter('all');
+                  setSewingFilter('all');
+                  setCuttingFilter('all');
+                  setBuyerFilter('');
+                  setSeasonFilter('');
+                  setCategoryFilter('');
+                  setComplexityFilter('');
+                  setShipFrom('');
+                  setShipTo('');
+                }}
+              >
+                Clear
+              </Button>
+            )}
+          </Space>
+          <Space size={8} wrap style={{ fontSize: 12 }}>
             <Tag style={{ background: '#F0FDF4', borderColor: '#BBF7D0', color: '#166534', margin: 0 }}>
               OB + Sewing Planned
             </Tag>
