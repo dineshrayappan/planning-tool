@@ -173,20 +173,50 @@ router.get('/orders', requireAuth, async (req, res) => {
       ];
     }
 
-    // Fetch orders & planning profiles in parallel (saves 1 full Atlas round-trip)
-    const [orders, profiles] = await Promise.all([
+    // Fetch orders, planning profiles & OB&TC master SMVs in parallel (saves Atlas round-trips)
+    const [orders, profiles, obCharts] = await Promise.all([
       Order.find(filter).sort({ createdAt: -1 }).lean(),
       OrderPlanningProfile.find(tenantScope(req))
-        .select('orderId status totalSmv totalThreadPerGarment clonedFromType clonedFromLabel savedAt savedBy cuttingPlan.cuttingStartDate cuttingPlan.plannedCuttingQty sewingPlan.sewingLineId sewingPlan.plannedStartDate smvRows operations threadRows')
+        .select('orderId status totalSmv totalThreadPerGarment clonedFromType clonedFromLabel savedAt savedBy cuttingPlan.cuttingStartDate cuttingPlan.cuttingEndDate cuttingPlan.cuttingTableName cuttingPlan.plannedCuttingQty sewingPlan.sewingLineId sewingPlan.sewingLineName sewingPlan.plannedStartDate sewingPlan.plannedEndDate smvRows operations threadRows')
         .lean(),
+      getDb().collection('obthreadcharts').find({}, { projection: { styleNo: 1, totalSmv: 1 } }).toArray(),
     ]);
     const profileMap = new Map<string, any>();
     for (const p of profiles) profileMap.set(String(p.orderId), p);
+    const obSmvByStyle = new Map<string, number>();
+    for (const ch of obCharts) {
+      const k = normalizeStyleKey(String(ch.styleNo || ''));
+      if (k && Number(ch.totalSmv) > 0) obSmvByStyle.set(k, Number(ch.totalSmv));
+    }
 
     let enriched = orders.map((o) => {
       const p = profileMap.get(String(o._id));
-      const hasCuttingPlan = Boolean(p?.cuttingPlan?.cuttingStartDate || p?.cuttingPlan?.plannedCuttingQty);
-      const hasSewingPlan = Boolean(p?.sewingPlan?.sewingLineId || p?.sewingPlan?.plannedStartDate);
+      const hasCuttingPlan = Boolean(
+        p?.cuttingPlan?.cuttingStartDate ||
+        p?.cuttingPlan?.cuttingTableName ||
+        p?.cuttingPlan?.plannedCuttingQty
+      );
+      const hasSewingPlan = Boolean(
+        p?.sewingPlan?.sewingLineId ||
+        p?.sewingPlan?.sewingLineName ||
+        p?.sewingPlan?.plannedStartDate
+      );
+      const threadSmvSum = Number(
+        (p?.threadRows || []).reduce((s: number, r: any) => s + (Number(r.smv) || 0), 0).toFixed(2)
+      );
+      const smvRowsSum = Number(
+        (p?.smvRows || []).reduce((s: number, r: any) => s + (Number(r.sam) || 0), 0).toFixed(2)
+      );
+      const masterStyleSmv = obSmvByStyle.get(normalizeStyleKey(o.styleNo || '')) || 0;
+      const effectiveSmv =
+        Number(p?.totalSmv) > 0
+          ? Number(p.totalSmv)
+          : threadSmvSum > 0
+          ? threadSmvSum
+          : smvRowsSum > 0
+          ? smvRowsSum
+          : masterStyleSmv;
+
       return {
         ...o,
         planningStatus: p ? p.status : 'Not Started',
@@ -195,7 +225,8 @@ router.get('/orders', requireAuth, async (req, res) => {
         planningProfile: p
           ? {
               _id: p._id,
-              totalSmv: p.totalSmv,
+              totalSmv: effectiveSmv,
+              smvFromMaster: Number(p.totalSmv) <= 0 && threadSmvSum <= 0 && smvRowsSum <= 0 && masterStyleSmv > 0,
               smvCount: (p.smvRows || []).length,
               opsCount: (p.operations || []).length,
               threadCount: (p.threadRows || []).length,
@@ -204,6 +235,24 @@ router.get('/orders', requireAuth, async (req, res) => {
               clonedFromLabel: p.clonedFromLabel,
               savedAt: p.savedAt,
               savedBy: p.savedBy,
+              sewingLineName: p.sewingPlan?.sewingLineName || '',
+              sewingStartDate: p.sewingPlan?.plannedStartDate || '',
+              cuttingTableName: p.cuttingPlan?.cuttingTableName || '',
+              cuttingStartDate: p.cuttingPlan?.cuttingStartDate || '',
+            }
+          : masterStyleSmv > 0
+          ? {
+              _id: null,
+              totalSmv: masterStyleSmv,
+              smvFromMaster: true,
+              smvCount: 0,
+              opsCount: 0,
+              threadCount: 0,
+              totalThreadPerGarment: 0,
+              sewingLineName: '',
+              sewingStartDate: '',
+              cuttingTableName: '',
+              cuttingStartDate: '',
             }
           : null,
       };
@@ -238,6 +287,61 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
     const complexity = String(req.query.complexity || order.complexity || '').trim();
 
     const savedProfile = await OrderPlanningProfile.findOne({ orderId: order._id }).lean();
+
+    // Check if an exact matching OB&TC master chart exists for this order's styleNo
+    const targetStyleKey = normalizeStyleKey(order.styleNo || '');
+    let matchedObChart: any = null;
+    if (targetStyleKey) {
+      const allChartsLite = await getDb()
+        .collection('obthreadcharts')
+        .find({})
+        .sort({ updatedAt: -1 })
+        .toArray();
+      const ch = allChartsLite.find((c: any) => normalizeStyleKey(String(c.styleNo || '')) === targetStyleKey);
+      if (ch) {
+        const allowFactor = Number(ch.allowanceFactor) || 1.2;
+        const smvRows = (ch.rows || []).map((r: any, idx: number) => ({
+          sno: idx + 1,
+          operationName: r.operation || '',
+          machine: r.machine || '',
+          sam: Number(r.smv) || 0,
+        }));
+        const operations = (ch.rows || []).map((r: any, idx: number) => ({
+          sequence: idx + 1,
+          operationName: r.operation || '',
+          machineName: r.machine || '',
+          skillRequired: r.grade || 'Intermediate',
+          stitchType: '',
+          workstations: Number(r.allocWs) || 1,
+        }));
+        const threadRows = (ch.rows || []).map((r: any, idx: number) => ({
+          sno: idx + 1,
+          stage: r.stage || 'BEFORE PROCESS',
+          operation: r.operation || '',
+          machine: r.machine || '',
+          seamCm: Number(r.seamCm) || 0,
+          freq: Number(r.freq) || 1,
+          smv: Number(r.smv) || 0,
+          allocWs: Number(r.allocWs) || 0,
+          allocMc: Number(r.allocMc) || 0,
+          threadSpec: r.type || 'B',
+          threadColour: r.type === 'C' ? 'Contrast' : r.type === '-' ? '-' : 'Body',
+          consumptionPerGarment: Number(
+            (Number(r.threadCm ? (Number(r.threadCm) / 100) * allowFactor : r.consumptionPerGarment) || 0).toFixed(2)
+          ),
+          wastagePct: Math.round((allowFactor - 1) * 100) || 20,
+          unit: 'metres',
+        }));
+        matchedObChart = {
+          sourceId: String(ch._id),
+          label: `${ch.styleNo} — ${ch.description || ch.buyer || 'OB&TC Chart'} (OB&TC Master)`,
+          totalSmv: Number(ch.totalSmv) || Number(smvRows.reduce((s: number, r: any) => s + r.sam, 0).toFixed(2)),
+          smvRows,
+          operations,
+          threadRows,
+        };
+      }
+    }
 
     const suggestions: any[] = [];
 
@@ -456,6 +560,7 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
     res.json({
       order,
       savedProfile,
+      matchedObChart,
       filterUsed: { category, complexity },
       suggestions,
       lookups: {
@@ -537,7 +642,6 @@ router.post(
         machine: String(r.machine || '').trim(),
         sam: Number(r.sam) || 0,
       }));
-      const totalSmv = Number(cleanSmvRows.reduce((s, r) => s + r.sam, 0).toFixed(2));
 
       const cleanOps = (Array.isArray(operations) ? operations : []).map((o: any, idx: number) => ({
         sequence: Number(o.sequence) || idx + 1,
@@ -561,6 +665,9 @@ router.post(
         wastagePct: Number(t.wastagePct) || 5,
         unit: String(t.unit || 'metres').trim(),
       }));
+      const smvFromRows = Number(cleanSmvRows.reduce((s, r) => s + r.sam, 0).toFixed(2));
+      const smvFromThreads = Number(cleanThreads.reduce((s, t) => s + t.smv, 0).toFixed(2));
+      const totalSmv = smvFromThreads > 0 ? smvFromThreads : smvFromRows;
       const totalThreadPerGarment = Number(
         cleanThreads.reduce((s, t) => s + t.consumptionPerGarment, 0).toFixed(2)
       );
@@ -940,10 +1047,27 @@ router.post(
         };
       });
 
+      // Auto-resolve manual sewingLineName -> sewingLineId if missing
+      let resolvedLineId = sewingLineId || '';
+      let resolvedLineName = sewingLineName || '';
+      if (!resolvedLineId && resolvedLineName.trim()) {
+        const needle = resolvedLineName.trim().toLowerCase();
+        const allLines = await getDb().collection('sewinglines').find({ active: { $ne: false } }).toArray();
+        const matched = allLines.find((l: any) => {
+          const ln = String(l.name || '').toLowerCase();
+          const lc = String(l.lineCode || '').toLowerCase();
+          return ln === needle || lc === needle || ln === `line ${needle}` || ln.startsWith(`line ${needle} `) || ln.includes(needle);
+        });
+        if (matched) {
+          resolvedLineId = String(matched._id);
+          resolvedLineName = String(matched.name || resolvedLineName);
+        }
+      }
+
       const sewingPlanData = {
         sewingFloor: sewingFloor || 'Floor 1',
-        sewingLineId: sewingLineId || '',
-        sewingLineName: sewingLineName || '',
+        sewingLineId: resolvedLineId,
+        sewingLineName: resolvedLineName,
         plannedStartDate: plannedStartDate || '',
         plannedEndDate: plannedEndDate || (cleanSchedule[cleanSchedule.length - 1]?.date ?? ''),
         shift: shift || 'General Shift',
@@ -961,6 +1085,15 @@ router.post(
         savedBy: req.user!.name,
       };
 
+      // Also pull totalSmv from obthreadcharts if the profile's totalSmv is currently 0
+      const existingProfile = await OrderPlanningProfile.findOne({ orderId: order._id }).lean();
+      let masterSmvFallback = 0;
+      if (!existingProfile || !(Number(existingProfile.totalSmv) > 0)) {
+        const allCh = await getDb().collection('obthreadcharts').find({}, { projection: { styleNo: 1, totalSmv: 1 } }).toArray();
+        const matchedCh = allCh.find((c: any) => normalizeStyleKey(String(c.styleNo || '')) === normalizeStyleKey(order.styleNo || ''));
+        if (matchedCh && Number(matchedCh.totalSmv) > 0) masterSmvFallback = Number(matchedCh.totalSmv);
+      }
+
       const saved = await OrderPlanningProfile.findOneAndUpdate(
         { orderId: order._id },
         {
@@ -975,6 +1108,7 @@ router.post(
             complexity: order.complexity || 'Basic',
             totalQuantity: order.totalQuantity,
             shipmentDate: order.shipmentDate,
+            ...(masterSmvFallback > 0 ? { totalSmv: masterSmvFallback } : {}),
             savedBy: req.user!.name,
             savedAt: new Date(),
           },

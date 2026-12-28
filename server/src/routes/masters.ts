@@ -310,6 +310,63 @@ router.get('/:type', requireAuth, async (req, res) => {
   res.json(items);
 });
 
+/** Auto-creates missing SewingLine records matching factory.numberOfSewingLines without touching existing customized lines. */
+async function syncFactorySewingLines(factory: any): Promise<number> {
+  const target = Math.min(100, Math.max(0, Math.round(Number(factory?.numberOfSewingLines) || 0)));
+  if (!factory?._id || target <= 0) return 0;
+
+  const existingAll = await SewingLine.find({ factoryId: factory._id })
+    .select('lineCode active')
+    .lean();
+  const existingCodes = new Set(existingAll.map((l: any) => String(l.lineCode || '').toUpperCase()));
+  const activeCount = existingAll.filter((l: any) => l.active !== false).length;
+  if (activeCount >= target) return 0;
+
+  const floors = Math.max(1, Math.round(Number(factory.floors) || 1));
+  const linesPerFloor = Math.ceil(target / floors);
+  const codePrefix = String(factory.code || 'FAC')
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '') || 'FAC';
+  const shiftName = factory.availableShifts?.[0]?.name || 'General Shift';
+  const totalCap = Number(factory.overallCapacity?.sewingPcsPerDay) || 0;
+  const estLineCap = totalCap > 0 ? Math.max(100, Math.round(totalCap / target)) : 600;
+
+  const toCreate: any[] = [];
+  for (let i = 1; i <= target; i++) {
+    const pad = String(i).padStart(2, '0');
+    const lineCode = `${codePrefix}-L${pad}`;
+    if (existingCodes.has(lineCode)) continue;
+    const floorNum = Math.min(floors, Math.floor((i - 1) / linesPerFloor) + 1);
+    toCreate.push({
+      lineCode,
+      name: `Line ${i} (${codePrefix})`,
+      factoryId: factory._id,
+      floor: floorNum,
+      productCategories: [],
+      standardManpower: 25,
+      maxManpower: 35,
+      standardEfficiency: 60,
+      shift: shiftName,
+      machineConfig: [],
+      specialAttachments: [],
+      dailyCapacity: estLineCap,
+      status: 'Active',
+      learningCurve: [],
+      active: true,
+    });
+  }
+
+  if (toCreate.length === 0) return 0;
+  try {
+    const inserted = await SewingLine.insertMany(toCreate, { ordered: false });
+    return inserted.length;
+  } catch (err: any) {
+    return Array.isArray(err?.insertedDocs) ? err.insertedDocs.length : 0;
+  }
+}
+
 // Create
 router.post(
   '/:type',
@@ -332,15 +389,20 @@ router.post(
         if (smv.status === 'calculated') payload.totalSmv = smv.value;
       }
       const created = await cfg.model.create(payload);
+      let autoCreatedLines = 0;
+      if (req.params.type === 'factories') {
+        autoCreatedLines = await syncFactorySewingLines(created);
+      }
       await logAudit({
         req,
         action: 'CREATE',
         entityType: cfg.label,
         entityId: String(created._id),
-        summary: `Created ${cfg.label}`,
+        summary: `Created ${cfg.label}${autoCreatedLines > 0 ? ` (+${autoCreatedLines} auto-created sewing lines)` : ''}`,
         after: created,
       });
-      res.status(201).json(created);
+      const out = created.toObject ? created.toObject() : created;
+      res.status(201).json(autoCreatedLines > 0 ? { ...out, _autoCreatedLines: autoCreatedLines } : out);
     } catch (err: any) {
       if (err.code === 11000) {
         res.status(409).json({ error: 'A record with this unique code already exists' });
@@ -380,14 +442,19 @@ router.put(
         res.status(404).json({ error: `${cfg.label} not found` });
         return;
       }
+      let autoCreatedLines = 0;
+      if (req.params.type === 'factories') {
+        autoCreatedLines = await syncFactorySewingLines(updated);
+      }
       await logAudit({
         req,
         action: 'UPDATE',
         entityType: cfg.label,
         entityId: String(updated._id),
-        summary: `Updated ${cfg.label} (existing approved plans are preserved)`,
+        summary: `Updated ${cfg.label}${autoCreatedLines > 0 ? ` (+${autoCreatedLines} auto-created sewing lines)` : ' (existing approved plans are preserved)'}`,
       });
-      res.json(updated);
+      const out = updated.toObject ? updated.toObject() : updated;
+      res.json(autoCreatedLines > 0 ? { ...out, _autoCreatedLines: autoCreatedLines } : out);
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }

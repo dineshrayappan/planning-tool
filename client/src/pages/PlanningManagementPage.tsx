@@ -3,6 +3,7 @@ import {
   Card,
   Table,
   Input,
+  AutoComplete,
   Select,
   Button,
   Space,
@@ -217,11 +218,15 @@ export const PlanningManagementPage: React.FC = () => {
       ).data;
       if (res.savedProfile?.cuttingPlan) {
         const cp = res.savedProfile.cuttingPlan;
+        const cutTblList: any[] = res.lookups?.cuttingTables || [];
+        const matchedTbl = cutTblList.find(
+          (t) => t._id === cp.cuttingTableId || (cp.cuttingTableName && t.name === cp.cuttingTableName)
+        );
         setCuttingForm({
           cuttingStartDate: cp.cuttingStartDate || '',
           cuttingEndDate: cp.cuttingEndDate || '',
-          cuttingTableId: cp.cuttingTableId || '',
-          cuttingTableName: cp.cuttingTableName || '',
+          cuttingTableId: matchedTbl?._id || cp.cuttingTableId || '',
+          cuttingTableName: matchedTbl?.name || cp.cuttingTableName || '',
           markerLengthM: cp.markerLengthM,
           markerEfficiencyPct: cp.markerEfficiencyPct,
           numberOfPlies: cp.numberOfPlies,
@@ -252,10 +257,20 @@ export const PlanningManagementPage: React.FC = () => {
 
       if (res.savedProfile?.sewingPlan) {
         const sp = res.savedProfile.sewingPlan;
+        const sewLineList: any[] = res.lookups?.sewingLines || [];
+        const needle = String(sp.sewingLineName || '').trim().toLowerCase();
+        const matchedLn = sewLineList.find(
+          (x) =>
+            (sp.sewingLineId && x._id === sp.sewingLineId) ||
+            (needle &&
+              (String(x.name || '').toLowerCase() === needle ||
+                String(x.lineCode || '').toLowerCase() === needle ||
+                String(x.name || '').toLowerCase().startsWith(`line ${needle} `)))
+        );
         setSewingForm({
-          sewingFloor: sp.sewingFloor || 'Floor 1',
-          sewingLineId: sp.sewingLineId || '',
-          sewingLineName: sp.sewingLineName || '',
+          sewingFloor: sp.sewingFloor || (matchedLn?.floor ? `Floor ${matchedLn.floor}` : 'Floor 1'),
+          sewingLineId: matchedLn?._id || sp.sewingLineId || '',
+          sewingLineName: matchedLn?.name || sp.sewingLineName || '',
           plannedStartDate: sp.plannedStartDate || '',
           plannedEndDate: sp.plannedEndDate || '',
           shift: sp.shift || 'General Shift',
@@ -285,7 +300,13 @@ export const PlanningManagementPage: React.FC = () => {
         setSewingSchedule([]);
       }
 
-      if (res.savedProfile) {
+      const hasSavedRows =
+        res.savedProfile &&
+        ((res.savedProfile.smvRows || []).length > 0 ||
+          (res.savedProfile.operations || []).length > 0 ||
+          (res.savedProfile.threadRows || []).length > 0);
+
+      if (hasSavedRows) {
         setSmvRows(JSON.parse(JSON.stringify(res.savedProfile.smvRows || [])));
         setOperations(JSON.parse(JSON.stringify(res.savedProfile.operations || [])));
         setThreadRows(JSON.parse(JSON.stringify(res.savedProfile.threadRows || [])));
@@ -296,12 +317,27 @@ export const PlanningManagementPage: React.FC = () => {
           id: res.savedProfile.clonedFromId,
           label: res.savedProfile.clonedFromLabel,
         });
+      } else if (res.matchedObChart) {
+        // Auto-load exact matching OB&TC Master chart when this order has no saved rows yet
+        setSmvRows(JSON.parse(JSON.stringify(res.matchedObChart.smvRows || [])));
+        setOperations(JSON.parse(JSON.stringify(res.matchedObChart.operations || [])));
+        setThreadRows(JSON.parse(JSON.stringify(res.matchedObChart.threadRows || [])));
+        setHasCustomTna(Boolean(res.savedProfile?.hasCustomTna));
+        setCustomTnaStages(JSON.parse(JSON.stringify(res.savedProfile?.customTnaStages || [])));
+        setClonedMeta({
+          type: 'master',
+          id: res.matchedObChart.sourceId,
+          label: res.matchedObChart.label,
+        });
+        message.info(
+          `Loaded OB&TC chart for ${order.styleNo} (${res.matchedObChart.totalSmv} min) from Master — click Save OB to persist.`
+        );
       } else {
         setSmvRows([]);
         setOperations([]);
         setThreadRows([]);
-        setHasCustomTna(false);
-        setCustomTnaStages([]);
+        setHasCustomTna(Boolean(res.savedProfile?.hasCustomTna));
+        setCustomTnaStages(JSON.parse(JSON.stringify(res.savedProfile?.customTnaStages || [])));
         setClonedMeta({ type: 'custom' });
       }
     } catch (err: any) {
@@ -1097,17 +1133,35 @@ export const PlanningManagementPage: React.FC = () => {
             {
               title: 'OB Status',
               render: (_: any, r: any) => (
-                <Space size={4} wrap>
-                  <StatusBadge status={r.planningStatus === 'Saved' ? 'Approved' : 'Pending'} />
-                  {r.hasSewingPlan && <Tag color="success" style={{ margin: 0, fontSize: 10 }}>Sew</Tag>}
-                  {r.hasCuttingPlan && <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>Cut</Tag>}
+                <Space direction="vertical" size={3}>
+                  <Space size={4} wrap>
+                    <StatusBadge status={r.planningStatus === 'Saved' ? 'Approved' : 'Pending'} />
+                    {r.hasSewingPlan && <Tag color="success" style={{ margin: 0, fontSize: 10 }}>Sew</Tag>}
+                    {r.hasCuttingPlan && <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>Cut</Tag>}
+                  </Space>
+                  {(r.planningProfile?.sewingLineName || r.planningProfile?.cuttingTableName) && (
+                    <div style={{ fontSize: 10.5, color: '#475569' }}>
+                      {r.planningProfile?.sewingLineName ? `Sew: ${r.planningProfile.sewingLineName}` : ''}
+                      {r.planningProfile?.sewingLineName && r.planningProfile?.cuttingTableName ? ' · ' : ''}
+                      {r.planningProfile?.cuttingTableName ? `Cut: ${r.planningProfile.cuttingTableName}` : ''}
+                    </div>
+                  )}
                 </Space>
               ),
             },
             {
               title: 'Saved SMV',
               render: (_: any, r: any) =>
-                r.planningProfile ? <strong>{r.planningProfile.totalSmv} min</strong> : '—',
+                r.planningProfile ? (
+                  <div>
+                    <strong>{r.planningProfile.totalSmv} min</strong>
+                    {r.planningProfile.smvFromMaster && (
+                      <div style={{ fontSize: 10, color: '#2563EB' }}>From Master</div>
+                    )}
+                  </div>
+                ) : (
+                  '—'
+                ),
             },
             {
               title: 'Action',
@@ -1687,22 +1741,35 @@ export const PlanningManagementPage: React.FC = () => {
                             </Col>
                             <Col xs={24} md={12}>
                               <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Cutting Table</div>
-                              <Select
+                              <AutoComplete
                                 allowClear
-                                showSearch
-                                placeholder="Select cutting table"
+                                placeholder="Select or type cutting table"
                                 style={{ width: '100%' }}
-                                value={cuttingForm.cuttingTableId || undefined}
+                                value={cuttingForm.cuttingTableName}
                                 options={cuttingTables.map((t) => ({
-                                  value: t._id,
+                                  value: t.name,
                                   label: `${t.resourceId} — ${t.name} (Cap: ${t.capacityPcsPerDay} pcs/day)`,
+                                  tbl: t,
                                 }))}
-                                onChange={(val) => {
-                                  const tbl = cuttingTables.find((t) => t._id === val);
+                                filterOption={(input, opt) =>
+                                  `${opt?.value || ''} ${opt?.label || ''}`.toLowerCase().includes(input.toLowerCase())
+                                }
+                                onSelect={(_val, opt: any) => {
+                                  const tbl = opt?.tbl;
                                   setCuttingForm({
                                     ...cuttingForm,
-                                    cuttingTableId: val || '',
-                                    cuttingTableName: tbl?.name || '',
+                                    cuttingTableId: tbl?._id || '',
+                                    cuttingTableName: tbl?.name || _val,
+                                  });
+                                }}
+                                onChange={(typed) => {
+                                  const tbl = cuttingTables.find(
+                                    (t) => String(t.name || '').toLowerCase() === typed.trim().toLowerCase()
+                                  );
+                                  setCuttingForm({
+                                    ...cuttingForm,
+                                    cuttingTableId: tbl?._id || '',
+                                    cuttingTableName: typed || '',
                                   });
                                 }}
                               />
@@ -1934,19 +2001,50 @@ export const PlanningManagementPage: React.FC = () => {
                           <Row gutter={[12, 12]}>
                             <Col xs={12} md={6}>
                               <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sewing Floor</div>
-                              <Input
+                              <AutoComplete
+                                style={{ width: '100%' }}
                                 placeholder="e.g. Floor 1, Unit-1 Floor A"
                                 value={sewingForm.sewingFloor}
-                                onChange={(e) => setSewingForm({ ...sewingForm, sewingFloor: e.target.value })}
+                                options={Array.from(
+                                  new Set(sewingLines.map((x) => `Floor ${x.floor || 1}`))
+                                ).map((fl) => ({ value: fl, label: fl }))}
+                                filterOption={(input, opt) =>
+                                  String(opt?.value || '').toLowerCase().includes(input.toLowerCase())
+                                }
+                                onChange={(val) => setSewingForm({ ...sewingForm, sewingFloor: val || '' })}
                               />
                             </Col>
                             <Col xs={12} md={10}>
-                              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sewing Line</div>
-                              <Input
-                                placeholder="e.g. Line 1, A-L1, Unit 1 Line 6"
+                              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>
+                                Sewing Line
+                                {sewingLines.length > 0 && (
+                                  <span style={{ color: '#2563EB', marginLeft: 6, fontSize: 11 }}>
+                                    ({sewingLines.length} lines from Factory Setup)
+                                  </span>
+                                )}
+                              </div>
+                              <AutoComplete
+                                style={{ width: '100%' }}
+                                placeholder="Select or type line (e.g. Line 1, UNIT-1-L01)"
                                 value={sewingForm.sewingLineName}
-                                onChange={(e) => {
-                                  const typed = e.target.value;
+                                options={sewingLines.map((x) => ({
+                                  value: x.name,
+                                  label: `${x.name} · ${x.lineCode} · Floor ${x.floor || 1} (${x.dailyCapacity || 600}/day)`,
+                                  line: x,
+                                }))}
+                                filterOption={(input, opt) =>
+                                  `${opt?.value || ''} ${opt?.label || ''}`.toLowerCase().includes(input.toLowerCase())
+                                }
+                                onSelect={(_val, opt: any) => {
+                                  const ln = opt?.line;
+                                  setSewingForm({
+                                    ...sewingForm,
+                                    sewingLineName: ln?.name || _val,
+                                    sewingLineId: ln?._id || '',
+                                    sewingFloor: ln?.floor ? `Floor ${ln.floor}` : sewingForm.sewingFloor,
+                                  });
+                                }}
+                                onChange={(typed) => {
                                   const match = sewingLines.find(
                                     (x) =>
                                       String(x.name || '').toLowerCase() === typed.trim().toLowerCase() ||
@@ -1956,6 +2054,7 @@ export const PlanningManagementPage: React.FC = () => {
                                     ...sewingForm,
                                     sewingLineName: typed,
                                     sewingLineId: match?._id || '',
+                                    sewingFloor: match?.floor ? `Floor ${match.floor}` : sewingForm.sewingFloor,
                                   });
                                 }}
                               />

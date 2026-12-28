@@ -4,6 +4,7 @@ import multer from 'multer';
 import mongoose from 'mongoose';
 import { Order } from '../models/Order';
 import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
+import { PlanVersion } from '../models/PlanVersion';
 import { Factory } from '../models/Factory';
 import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
@@ -218,8 +219,17 @@ router.post(
         if (defaultFactory) payload.factoryId = defaultFactory._id;
       }
       if (!payload.internalOrderNo) {
-        const count = await Order.countDocuments();
-        payload.internalOrderNo = `ORD-${new Date().getFullYear()}-${String(count + 1).padStart(4, '0')}`;
+        const year = new Date().getFullYear();
+        const prefix = `ORD-${year}-`;
+        const existingOrders = await Order.find({ internalOrderNo: new RegExp(`^${prefix}\\d+$`) })
+          .select('internalOrderNo')
+          .lean();
+        let maxSeq = 0;
+        for (const eo of existingOrders) {
+          const num = parseInt(String(eo.internalOrderNo || '').slice(prefix.length), 10);
+          if (Number.isFinite(num) && num > maxSeq) maxSeq = num;
+        }
+        payload.internalOrderNo = `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
       }
       const warnings: string[] = [];
       if (!payload.shipmentDate) warnings.push('Shipment date missing');
@@ -385,6 +395,39 @@ router.post(
       summary: `Approved order ${order.internalOrderNo} for production planning`,
     });
     res.json(order);
+  }
+);
+
+router.delete(
+  '/:id',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const order = await Order.findOne({ _id: req.params.id, ...tenantScope(req) });
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      await Promise.all([
+        OrderPlanningProfile.deleteMany({ orderId: order._id }),
+        PlanVersion.deleteMany({ planId: `PLAN-${order.internalOrderNo}` }),
+        Order.deleteOne({ _id: order._id }),
+      ]);
+
+      await logAudit({
+        req,
+        action: 'DELETE',
+        entityType: 'Order',
+        entityId: String(order._id),
+        summary: `Deleted order ${order.internalOrderNo} (${order.styleNo}) and its linked planning records`,
+      });
+
+      res.json({ deleted: true, internalOrderNo: order.internalOrderNo });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
   }
 );
 

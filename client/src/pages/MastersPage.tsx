@@ -359,11 +359,22 @@ export const MastersPage: React.FC = () => {
       }
       return api.post(`/masters/${activeKey}`, payload);
     },
-    onSuccess: () => {
-      message.success(`${currentDef.singular} ${editingRecord ? 'updated' : 'added'} manually`);
+    onSuccess: (res: any) => {
+      const autoLines = Number(res?.data?._autoCreatedLines) || 0;
+      if (activeKey === 'factories' && autoLines > 0) {
+        message.success(
+          `${currentDef.singular} ${editingRecord ? 'updated' : 'added'} — auto-created ${autoLines} sewing line(s) in Sewing Lines & Planning Management!`
+        );
+      } else {
+        message.success(`${currentDef.singular} ${editingRecord ? 'updated' : 'added'} manually`);
+      }
       queryClient.invalidateQueries({ queryKey: ['master', activeKey] });
-      if (activeKey === 'factories') {
+      if (activeKey === 'factories' || activeKey === 'lines') {
         queryClient.invalidateQueries({ queryKey: ['factories-selector'] });
+        queryClient.invalidateQueries({ queryKey: ['master', 'lines'] });
+        queryClient.invalidateQueries({ queryKey: ['pm-order-detail'] });
+        queryClient.invalidateQueries({ queryKey: ['production-board'] });
+        queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       }
       setModalOpen(false);
       setEditingRecord(null);

@@ -1,9 +1,9 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import multer from 'multer';
-import ExcelJS from 'exceljs';
 import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
+import { parseObtcWorkbook, recomputeObtcMetrics } from '../services/obtcExcelParser';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
@@ -270,15 +270,24 @@ router.post('/ob-charts', requireAuth, requireRole('Admin', 'PPC Manager', 'Plan
       companyName: b.companyName || 'ESSTEE EXPORTS INDIA PVT,LTD',
       description: b.description || '',
       buyer: b.buyer || '',
+      ioNo: String(b.ioNo || '').trim(),
       styleNo: String(b.styleNo).trim(),
+      orderQty: Math.max(0, Number(b.orderQty) || 0),
       productCategory: String(b.productCategory || '').trim(),
       complexity: String(b.complexity || '').trim(),
+      sourceFormat: b.sourceFormat || 'single_obtc',
       factory: b.factory || 'UNIT 1',
       preparedOn: b.preparedOn || new Date().toISOString().slice(0, 10),
       preparedBy: b.preparedBy || req.user!.name,
       workingMin: Number(b.workingMin) || 600,
       noOfOperators: Number(b.noOfOperators) || 16,
-      allowanceFactor: Number(b.allowanceFactor) || 1.25,
+      allowanceFactor: Number(b.allowanceFactor) || Number((1 + (Number(b.bodyAllowancePct ?? 20) / 100)).toFixed(2)),
+      bodyAllowancePct: Number(b.bodyAllowancePct ?? 20),
+      contrastAllowancePct: Number(b.contrastAllowancePct ?? 30),
+      cpm: Number(b.cpm) || 0,
+      costingPerPc: Number(b.costingPerPc) || 0,
+      expensesPerPc: Number(b.expensesPerPc) || 0,
+      cmt: Number(b.cmt) || 0,
       rows: Array.isArray(b.rows) ? b.rows : [],
       totalSmv: Number(b.totalSmv) || 0,
       machineSmv: Number(b.machineSmv) || 0,
@@ -294,6 +303,12 @@ router.post('/ob-charts', requireAuth, requireRole('Admin', 'PPC Manager', 'Plan
       totalConsumptionCm: Number(b.totalConsumptionCm) || 0,
       bodyTotalM: Number(b.bodyTotalM) || 0,
       contrastTotalM: Number(b.contrastTotalM) || 0,
+      estimatedCones5000m: Number(b.estimatedCones5000m) || 0,
+      machineSummary: Array.isArray(b.machineSummary) ? b.machineSummary : [],
+      gradeSummary: Array.isArray(b.gradeSummary) ? b.gradeSummary : [],
+      efficiencyTargets: Array.isArray(b.efficiencyTargets) ? b.efficiencyTargets : [],
+      threadFactors: b.threadFactors && typeof b.threadFactors === 'object' ? b.threadFactors : undefined,
+      cuttingOb: b.cuttingOb || null,
       createdAt: new Date(),
       updatedAt: new Date(),
     };
@@ -316,11 +331,13 @@ router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'P
     const id = new mongoose.Types.ObjectId(String(req.params.id));
     const b = req.body;
     const allowed = [
-      'companyName', 'description', 'buyer', 'styleNo', 'productCategory', 'complexity', 'factory', 'preparedOn', 'preparedBy',
-      'workingMin', 'noOfOperators', 'allowanceFactor', 'rows',
-      'totalSmv', 'machineSmv', 'manualSmv', 'target100', 'target70', 'targetHr70', 'balancedEffPct',
+      'companyName', 'description', 'buyer', 'ioNo', 'styleNo', 'orderQty', 'productCategory', 'complexity',
+      'sourceFormat', 'factory', 'preparedOn', 'preparedBy', 'workingMin', 'noOfOperators',
+      'allowanceFactor', 'bodyAllowancePct', 'contrastAllowancePct', 'cpm', 'costingPerPc', 'expensesPerPc', 'cmt',
+      'rows', 'totalSmv', 'machineSmv', 'manualSmv', 'target100', 'target70', 'targetHr70', 'balancedEffPct',
       'allocWsTotal', 'allocMcTotal', 'needleTotalCm', 'looperTotalCm', 'totalConsumptionCm',
-      'bodyTotalM', 'contrastTotalM',
+      'bodyTotalM', 'contrastTotalM', 'estimatedCones5000m', 'machineSummary', 'gradeSummary',
+      'efficiencyTargets', 'threadFactors', 'cuttingOb',
     ];
     const update: Record<string, any> = { updatedAt: new Date() };
     for (const key of allowed) {
@@ -346,7 +363,40 @@ router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'P
   }
 });
 
-// Direct Excel Import for ESSTEE OB&TC Chart (.xlsx)
+// Dry-run Multi-Format Excel Preview (supports single OB&TC and 3-sheet OB + TC + CUTTING OB)
+router.post(
+  '/ob-charts/preview-excel',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  upload.single('file'),
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Please upload an Excel (.xlsx) file' });
+        return;
+      }
+      const parsed = await parseObtcWorkbook(req.file.buffer, req.user!.name);
+      const productCategory = String(req.body?.productCategory || '').trim();
+      const complexity = String(req.body?.complexity || '').trim();
+      const existing = parsed.styleNo
+        ? await getDb().collection('obthreadcharts').findOne({ styleNo: parsed.styleNo }, { projection: { _id: 1, styleNo: 1 } })
+        : null;
+
+      res.json({
+        preview: {
+          ...parsed,
+          productCategory: productCategory || 'Men',
+          complexity: complexity || 'Basic',
+        },
+        existingChartId: existing ? String(existing._id) : null,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Could not parse the uploaded OB/TC Excel file' });
+    }
+  }
+);
+
+// Direct Multi-Format Excel Import for OB&TC Chart (.xlsx)
 router.post(
   '/ob-charts/import-excel',
   requireAuth,
@@ -359,222 +409,21 @@ router.post(
         return;
       }
 
-      const wb = new ExcelJS.Workbook();
-      await wb.xlsx.load(req.file.buffer as any);
-
-      // Prefer sheet containing "OB" or first worksheet
-      const ws =
-        wb.worksheets.find((s) => /ob/i.test(s.name)) || wb.worksheets[0];
-      if (!ws) {
-        res.status(400).json({ error: 'No worksheets found in the uploaded Excel file' });
-        return;
-      }
-
-      const get = (addr: string) => rawCellValue(ws.getCell(addr).value);
-
-      // Header extraction matching ESSTEE OB&TC template
-      const companyName = strVal(get('B2')) || 'ESSTEE EXPORTS INDIA PVT,LTD';
-      const description = strVal(get('D3')) || '';
-      const buyer = strVal(get('D4')) || '';
-      const styleNo = strVal(get('D5')) || '';
+      const parsed = await parseObtcWorkbook(req.file.buffer, req.user!.name);
       const productCategory = String(req.body?.productCategory || '').trim();
       const complexity = String(req.body?.complexity || '').trim();
-      const workingMin = numVal(get('F8'), 600) || 600;
-      const noOfOperators = numVal(get('H6'), 16) || 16;
-      const factory = strVal(get('L6')) || 'UNIT 1';
-      const preparedOnRaw = get('L7');
-      const preparedOn =
-        preparedOnRaw instanceof Date
-          ? preparedOnRaw.toISOString().slice(0, 10)
-          : strVal(preparedOnRaw) || new Date().toISOString().slice(0, 10);
-      const preparedBy = strVal(get('L8')) || req.user!.name;
-      const allowanceFactor = numVal(get('Q8'), 1.25) || 1.25;
-
-      if (!styleNo) {
-        res.status(400).json({
-          error: 'Could not find Style No in cell D5. Please upload a valid OB&TC Chart Excel file.',
-        });
-        return;
-      }
-
-      // Parse thread factors lookup table from U10:Z113 (first match wins, like Excel VLOOKUP)
-      const threadFactors: Record<string, { factor: number; needlePct: number; looperPct: number }> = {
-        ...DEFAULT_THREAD_FACTORS,
-      };
-      const seenFromSheet = new Set<string>();
-      for (let r = 10; r <= Math.min(ws.rowCount, 130); r++) {
-        const stitch = strVal(ws.getCell(`U${r}`).value).toUpperCase();
-        if (!stitch || seenFromSheet.has(stitch) || stitch.startsWith('CONSUMPTION')) continue;
-        const factor = numVal(ws.getCell(`X${r}`).value, -1);
-        const needleRaw = numVal(ws.getCell(`Y${r}`).value, 0);
-        const looperRaw = numVal(ws.getCell(`Z${r}`).value, 0);
-        if (factor >= 0) {
-          seenFromSheet.add(stitch);
-          threadFactors[stitch] = {
-            factor,
-            needlePct: needleRaw > 1 ? needleRaw / 100 : needleRaw,
-            looperPct: looperRaw > 1 ? looperRaw / 100 : looperRaw,
-          };
-        }
-      }
-
-      // Parse operation rows (Row 10 to 127), handling merged 2-row cells cleanly
-      let currentStage: 'BEFORE PROCESS' | 'AFTER PROCESS' = 'BEFORE PROCESS';
-      const parsedRows: any[] = [];
-      const seenAnchorRows = new Set<number>();
-
-      for (let r = 10; r <= Math.min(ws.rowCount, 130); r++) {
-        const opCell = ws.getCell(`C${r}`);
-        const masterRow = opCell.master ? Number(opCell.master.row) : r;
-        if (seenAnchorRows.has(masterRow)) continue;
-        seenAnchorRows.add(masterRow);
-
-        const opName = strVal(opCell.value);
-        if (!opName) continue;
-
-        const upperOp = opName.toUpperCase();
-        if (upperOp === 'BEFORE PROCESS') {
-          currentStage = 'BEFORE PROCESS';
-          continue;
-        }
-        if (upperOp === 'AFTER PROCESS') {
-          currentStage = 'AFTER PROCESS';
-          continue;
-        }
-        if (upperOp === 'TOTAL' || upperOp === 'SEWING MACHINES' || upperOp === 'OPERATION') {
-          break;
-        }
-
-        const machine = strVal(ws.getCell(`D${masterRow}`).value).toUpperCase() || 'SNLS';
-        const seamCm = numVal(ws.getCell(`E${masterRow}`).value, 0);
-        const rawType = strVal(ws.getCell(`F${masterRow}`).value).toUpperCase();
-        const type = rawType === 'C' ? 'C' : rawType === 'B' ? 'B' : '-';
-        const smv = numVal(ws.getCell(`G${masterRow}`).value, 0);
-        const attachment = strVal(ws.getCell(`H${masterRow}`).value) || '-';
-        const allocWs = numVal(ws.getCell(`J${masterRow}`).value, 0);
-        const allocMc = numVal(ws.getCell(`K${masterRow}`).value, 0);
-
-        // Skip leftover blank rows with only serial numbers
-        if (smv <= 0 && !strVal(ws.getCell(`D${masterRow}`).value)) continue;
-
-        parsedRows.push({
-          sno: parsedRows.length + 1,
-          stage: currentStage,
-          operation: opName,
-          machine,
-          seamCm,
-          freq: 1,
-          type,
-          smv,
-          attachment,
-          allocWs,
-          allocMc,
-        });
-      }
-
-      if (parsedRows.length === 0) {
-        res.status(400).json({
-          error: 'No valid operation rows found in columns C–K. Please verify the Excel OB&TC sheet layout.',
-        });
-        return;
-      }
-
-      // Compute all Excel formulas cleanly
-      const machineSmv = Number(
-        parsedRows
-          .filter((row) => !MANUAL_WORK_SET.has(row.machine))
-          .reduce((s, row) => s + row.smv, 0)
-          .toFixed(2)
-      );
-      const manualSmv = Number(
-        parsedRows
-          .filter((row) => MANUAL_WORK_SET.has(row.machine))
-          .reduce((s, row) => s + row.smv, 0)
-          .toFixed(2)
-      );
-      const totalSmv = Number((machineSmv + manualSmv).toFixed(2));
-      const target100 = machineSmv > 0 ? Math.round((noOfOperators * workingMin) / machineSmv) : 0;
-      const target70 = Math.round(target100 * 0.7);
-      const targetHr70 = Math.round(target70 / (workingMin / 60 || 10));
-
-      const computedRows = parsedRows.map((row) => {
-        const tf = threadFactors[row.machine] || { factor: 0, needlePct: 0, looperPct: 0 };
-        const wsReqd = workingMin > 0 && row.smv > 0 ? Number(((target100 * row.smv) / workingMin).toFixed(1)) : 0;
-        const balHr = row.smv > 0 ? Math.round((60 / row.smv) * row.allocWs) : 0;
-        const diff = balHr - targetHr70;
-        const threadCm = Number((tf.factor * row.seamCm * row.freq).toFixed(2));
-        const needleCm = Number((threadCm * tf.needlePct).toFixed(2));
-        const looperCm = Number((threadCm * tf.looperPct).toFixed(2));
-        return { ...row, wsReqd, tgtHr: targetHr70, balHr, diff, threadCm, needleCm, looperCm };
-      });
-
-      const needleTotalCm = Number(computedRows.reduce((s, r) => s + r.needleCm, 0).toFixed(2));
-      const looperTotalCm = Number(computedRows.reduce((s, r) => s + r.looperCm, 0).toFixed(2));
-      const totalConsumptionCm = Number((needleTotalCm + looperTotalCm).toFixed(2));
-      const bodyTotalM = Number(
-        (
-          (computedRows
-            .filter((r) => r.type === 'B')
-            .reduce((s, r) => s + r.threadCm, 0) /
-            100) *
-          allowanceFactor
-        ).toFixed(2)
-      );
-      const contrastTotalM = Number(
-        (
-          (computedRows
-            .filter((r) => r.type === 'C')
-            .reduce((s, r) => s + r.threadCm, 0) /
-            100) *
-          allowanceFactor
-        ).toFixed(2)
-      );
-      const allocWsTotal = Number(computedRows.reduce((s, r) => s + (Number(r.allocWs) || 0), 0).toFixed(1));
-      const allocMcTotal = computedRows
-        .filter((r) => !MANUAL_WORK_SET.has(r.machine))
-        .reduce((s, r) => s + (Number(r.allocMc) || 0), 0);
-
-      const sewingBalMin = computedRows
-        .filter((r) => !MANUAL_WORK_SET.has(r.machine) && r.balHr > 0)
-        .reduce((min, r) => Math.min(min, r.balHr), Infinity);
-      const balancedEffPct =
-        sewingBalMin < Infinity && noOfOperators * workingMin > 0
-          ? Math.round(((sewingBalMin * (workingMin / 60) * machineSmv) / (noOfOperators * workingMin)) * 100)
-          : 0;
 
       const docData = {
-        companyName,
-        description,
-        buyer,
-        styleNo,
+        ...parsed,
         productCategory,
         complexity,
-        factory,
-        preparedOn,
-        preparedBy,
-        workingMin,
-        noOfOperators,
-        allowanceFactor,
-        rows: computedRows,
-        totalSmv,
-        machineSmv,
-        manualSmv,
-        target100,
-        target70,
-        targetHr70,
-        balancedEffPct,
-        allocWsTotal,
-        allocMcTotal,
-        needleTotalCm,
-        looperTotalCm,
-        totalConsumptionCm,
-        bodyTotalM,
-        contrastTotalM,
         updatedAt: new Date(),
       };
+      delete (docData as any).warnings;
+      delete (docData as any).sheetsDetected;
 
       const col = getDb().collection('obthreadcharts');
-      const existing = await col.findOne({ styleNo });
+      const existing = await col.findOne({ styleNo: parsed.styleNo });
       let savedChart: any;
       let updated = false;
       if (existing) {
@@ -594,20 +443,32 @@ router.post(
         action: updated ? 'UPDATE' : 'CREATE',
         entityType: 'ObThreadChart',
         entityId: String(savedChart._id),
-        summary: `Imported OB&TC Excel for Style ${styleNo} (${computedRows.length} operations, ${totalSmv} SMV)`,
+        summary: `Imported ${parsed.sourceFormat} Excel for Style ${parsed.styleNo} (${parsed.rows.length} ops, ${parsed.totalSmv} SMV${parsed.cuttingOb ? `, Cutting ${parsed.cuttingOb.totalSmv} SMV` : ''})`,
       });
 
       res.status(updated ? 200 : 201).json({
         chart: savedChart,
-        importedRows: computedRows.length,
+        importedRows: parsed.rows.length,
         updated,
-        sheetName: ws.name,
+        sourceFormat: parsed.sourceFormat,
+        sheetsDetected: parsed.sheetsDetected,
+        warnings: parsed.warnings,
       });
     } catch (err: any) {
       res.status(400).json({ error: err.message || 'Failed to parse OB&TC Excel file' });
     }
   }
 );
+
+// Helper endpoint to recompute OB/TC totals on demand if needed
+router.post('/ob-charts/recompute', requireAuth, (req, res) => {
+  try {
+    const out = recomputeObtcMetrics(req.body || {});
+    res.json(out);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 // ---------- 4. T&A Stages Master Templates (tastagetemplates) ----------
 router.get('/tna-templates', requireAuth, async (req, res) => {

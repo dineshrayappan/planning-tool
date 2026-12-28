@@ -351,12 +351,12 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
           cells: r.cells.map((c) =>
             c
               ? {
-                  ioNo: String(c.bar.internalOrderNo || ''),
-                  styleNo: String(c.bar.styleNo || ''),
-                  orderQty: Number(c.bar.totalQuantity) || 0,
-                  planQty: Number(c.planQty) || 0,
-                  bgHex: c.bgHex,
-                }
+                ioNo: String(c.bar.internalOrderNo || ''),
+                styleNo: String(c.bar.styleNo || ''),
+                orderQty: Number(c.bar.totalQuantity) || 0,
+                planQty: Number(c.planQty) || 0,
+                bgHex: c.bgHex,
+              }
               : null
           ),
           rowTotal: r.rowTotal,

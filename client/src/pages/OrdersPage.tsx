@@ -147,6 +147,23 @@ export const OrdersPage: React.FC = () => {
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not approve order'),
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/orders/${id}`),
+    onSuccess: (res: any) => {
+      message.success(`Deleted order ${res?.data?.internalOrderNo || ''} and its linked planning data.`);
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['tna-tracker'] });
+      queryClient.invalidateQueries({ queryKey: ['plans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      setViewingOrder(null);
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not delete order'),
+  });
+
   const handleExcelUpload = async (file: File) => {
     const fd = new FormData();
     fd.append('file', file);
@@ -276,15 +293,26 @@ export const OrdersPage: React.FC = () => {
             { title: 'Status', dataIndex: 'status', render: (s) => <StatusBadge status={s} /> },
             {
               title: 'Action',
-              width: 240,
+              width: 300,
               render: (_: any, r: any) => (
-                <Space size={6} onClick={(e) => e.stopPropagation()}>
+                <Space size={6} wrap onClick={(e) => e.stopPropagation()}>
                   <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingOrder(r)}>
                     Details
                   </Button>
                   <Button size="small" icon={<EditOutlined />} onClick={() => openEditOrder(r)}>
                     Edit
                   </Button>
+                  <Popconfirm
+                    title={`Delete order ${r.internalOrderNo}?`}
+                    description="This also deletes its linked planning profile & draft plan."
+                    onConfirm={() => deleteMutation.mutate(r._id)}
+                    okText="Delete"
+                    okButtonProps={{ danger: true }}
+                  >
+                    <Button size="small" danger icon={<DeleteOutlined />} loading={deleteMutation.isPending}>
+                      Delete
+                    </Button>
+                  </Popconfirm>
                   {r.status === 'Draft Review' && canApprove ? (
                     <Popconfirm
                       title="Approve this order for production planning?"
@@ -311,17 +339,30 @@ export const OrdersPage: React.FC = () => {
         width={640}
         extra={
           viewingOrder && (
-            <Button
-              type="primary"
-              icon={<EditOutlined />}
-              onClick={() => {
-                const o = viewingOrder;
-                setViewingOrder(null);
-                openEditOrder(o);
-              }}
-            >
-              Edit Order
-            </Button>
+            <Space>
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                onClick={() => {
+                  const o = viewingOrder;
+                  setViewingOrder(null);
+                  openEditOrder(o);
+                }}
+              >
+                Edit Order
+              </Button>
+              <Popconfirm
+                title={`Delete order ${viewingOrder.internalOrderNo}?`}
+                description="This also deletes its linked planning profile & draft plan."
+                onConfirm={() => deleteMutation.mutate(viewingOrder._id)}
+                okText="Delete"
+                okButtonProps={{ danger: true }}
+              >
+                <Button danger icon={<DeleteOutlined />} loading={deleteMutation.isPending}>
+                  Delete
+                </Button>
+              </Popconfirm>
+            </Space>
           )
         }
       >

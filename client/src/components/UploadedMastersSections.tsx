@@ -29,6 +29,7 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
+import { ObtcImportPreviewModal } from './ObtcImportPreviewModal';
 
 /* ---------- 1. Styles (smvmasters) — Each style has its own independent SAM chart ---------- */
 export const SmvMasterSection: React.FC = () => {
@@ -813,6 +814,9 @@ export const ObtcChartSection: React.FC = () => {
   };
 
   const [uploadingExcel, setUploadingExcel] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewData, setPreviewData] = useState<any | null>(null);
+  const [previewExistingId, setPreviewExistingId] = useState<string | null>(null);
 
   const handleUploadExcel = async (file: File) => {
     setUploadingExcel(true);
@@ -821,15 +825,12 @@ export const ObtcChartSection: React.FC = () => {
       fd.append('file', file);
       fd.append('productCategory', uploadCategory);
       fd.append('complexity', uploadComplexity);
-      const res = await api.post('/uploaded-masters/ob-charts/import-excel', fd);
-      const { chart, importedRows, updated } = res.data;
-      message.success(
-        `${updated ? 'Updated' : 'Imported'} Style ${chart.styleNo} under ${uploadCategory} / ${uploadComplexity} (${importedRows} operations, ${chart.totalSmv} SMV)!`
-      );
-      queryClient.invalidateQueries({ queryKey: ['uploaded-ob-charts'] });
-      openExistingChart(chart);
+      const res = await api.post('/uploaded-masters/ob-charts/preview-excel', fd);
+      setPreviewData(res.data.preview);
+      setPreviewExistingId(res.data.existingChartId || null);
+      setPreviewOpen(true);
     } catch (err: any) {
-      message.error(err.response?.data?.error || 'Could not import OB&TC Excel file');
+      message.error(err.response?.data?.error || 'Could not read OB&TC Excel file');
     } finally {
       setUploadingExcel(false);
     }
@@ -841,8 +842,8 @@ export const ObtcChartSection: React.FC = () => {
       <Alert
         type="info"
         showIcon
-        message="Single Source of Truth — Upload 1 OB&TC Excel (.xlsx)"
-        description="Upload your ESSTEE OB&TC Chart once to auto-extract Style info, Operation Sequence, SMV, Required Machines, Required Manpower, Line Targets, and Thread Consumption — no need to enter them separately!"
+        message="Single Source of Truth — Supports Multiple Excel Formats"
+        description="Upload either your single-sheet ESSTEE OB&TC Chart OR a 3-sheet OB + TC + CUTTING OB workbook. You will always see an editable 4-tab preview with warnings & auto-fixes before anything is saved."
       />
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <Input
@@ -890,37 +891,101 @@ export const ObtcChartSection: React.FC = () => {
 
       <Table
         loading={isLoading}
+        size="middle"
         rowKey="_id"
         dataSource={data}
-        locale={{ emptyText: <Empty description="No OB & Thread charts found. Click 'New OB&TC Chart' to create one." /> }}
+        scroll={{ x: 960 }}
+        pagination={{ pageSize: 10, showSizeChanger: false }}
+        locale={{ emptyText: <Empty description="No OB & Thread charts found. Click 'Upload OB&TC Excel (.xlsx)' or 'New OB&TC Chart'." /> }}
         columns={[
-          { title: 'Style No', dataIndex: 'styleNo', render: (v: string) => <strong>{v}</strong> },
+          {
+            title: 'Style No',
+            dataIndex: 'styleNo',
+            width: 140,
+            ellipsis: true,
+            render: (v: string) => <strong style={{ whiteSpace: 'nowrap' }}>{v}</strong>,
+          },
+          {
+            title: 'Buyer',
+            dataIndex: 'buyer',
+            width: 110,
+            ellipsis: true,
+            render: (v: string) => v || '—',
+          },
+          {
+            title: 'Description',
+            dataIndex: 'description',
+            width: 220,
+            ellipsis: { showTitle: true },
+            render: (v: string) => {
+              if (!v) return '—';
+              const short = String(v).split('—')[0].split('#')[0].split('(')[0].trim() || v;
+              return (
+                <span title={v} style={{ color: '#334155', whiteSpace: 'nowrap' }}>
+                  {short}
+                </span>
+              );
+            },
+          },
           {
             title: 'Category',
             dataIndex: 'productCategory',
-            width: 95,
-            render: (v: string) => (v ? <Tag color="blue">{v}</Tag> : '—'),
+            width: 90,
+            align: 'center' as const,
+            render: (v: string) => (v ? <Tag color="blue" style={{ margin: 0 }}>{v}</Tag> : '—'),
           },
           {
             title: 'Complexity',
             dataIndex: 'complexity',
-            width: 100,
+            width: 95,
+            align: 'center' as const,
             render: (v: string) =>
-              v ? <Tag color={v === 'Hard' ? 'red' : v === 'Medium' ? 'orange' : 'green'}>{v}</Tag> : '—',
+              v ? (
+                <Tag color={v === 'Hard' ? 'red' : v === 'Medium' ? 'orange' : 'green'} style={{ margin: 0 }}>
+                  {v}
+                </Tag>
+              ) : (
+                '—'
+              ),
           },
-          { title: 'Buyer', dataIndex: 'buyer' },
-          { title: 'Description', dataIndex: 'description' },
-          { title: 'Operators', dataIndex: 'noOfOperators', width: 90 },
-          { title: 'Working Min', dataIndex: 'workingMin', width: 100 },
-          { title: 'Total SMV', dataIndex: 'totalSmv', render: (v: number) => <strong>{v ?? 0} min</strong> },
-          { title: 'Target @70%', dataIndex: 'target70', width: 100 },
-          { title: 'Body (m)', dataIndex: 'bodyTotalM', render: (v: number) => `${v ?? 0} m` },
-          { title: 'Prepared By', dataIndex: 'preparedBy' },
+          {
+            title: 'SMV',
+            dataIndex: 'totalSmv',
+            width: 95,
+            align: 'right' as const,
+            render: (v: number) => <strong style={{ whiteSpace: 'nowrap' }}>{v ?? 0} min</strong>,
+          },
+          {
+            title: 'Tgt @70%',
+            dataIndex: 'target70',
+            width: 85,
+            align: 'right' as const,
+            render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{v ?? 0}</span>,
+          },
+          {
+            title: 'Thread',
+            dataIndex: 'bodyTotalM',
+            width: 95,
+            align: 'right' as const,
+            render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{v ?? 0} m</span>,
+          },
           {
             title: 'Action',
-            width: 120,
+            width: 118,
+            fixed: 'right' as const,
+            align: 'center' as const,
             render: (_: any, r: any) => (
-              <Button size="small" type="primary" ghost icon={<EyeOutlined />} onClick={() => openExistingChart(r)}>
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<EyeOutlined />}
+                onClick={() => {
+                  setPreviewData({ ...r, warnings: [], sheetsDetected: [] });
+                  setPreviewExistingId(r._id);
+                  setPreviewOpen(true);
+                }}
+              >
                 Open Chart
               </Button>
             ),
@@ -928,12 +993,23 @@ export const ObtcChartSection: React.FC = () => {
         ]}
       />
 
-      {/* Full ESSTEE OB&TC Excel Format Editor Modal */}
+      {/* Full ESSTEE OB&TC Excel Format Editor Modal (Frozen Header Box — Only Details Scroll) */}
       <Modal
-        title={`OPERATION BULLETIN & THREAD CONSUMPTION — ${header.companyName}`}
+        title={`OB & Thread Consumption — ${header.styleNo || 'New Chart'}`}
         open={editorOpen}
         onCancel={() => setEditorOpen(false)}
         width={1240}
+        centered
+        styles={{
+          body: {
+            maxHeight: '76vh',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            padding: '12px 18px',
+          },
+        }}
         footer={[
           <Button key="cancel" onClick={() => setEditorOpen(false)}>Close</Button>,
           <Button key="save" type="primary" icon={<SaveOutlined />} loading={saveMutation.isPending} onClick={() => saveMutation.mutate()}>
@@ -941,12 +1017,12 @@ export const ObtcChartSection: React.FC = () => {
           </Button>,
         ]}
       >
-        <Space direction="vertical" size={14} style={{ width: '100%' }}>
-          {/* Top Summary Header Block (Matches Excel Rows 3–8) */}
-          <Row gutter={[12, 12]}>
+        {/* Frozen Header Summary Box */}
+        <div style={{ flexShrink: 0 }}>
+          <Row gutter={[12, 8]}>
             <Col xs={24} lg={16}>
               <Card size="small" style={{ background: '#F8FAFC' }}>
-                <Row gutter={[10, 8]}>
+                <Row gutter={[10, 6]}>
                   <Col xs={12} md={8}><div style={{ fontSize: 11, color: '#64748B' }}>Description</div><Input size="small" value={header.description} onChange={(e) => setHeader({ ...header, description: e.target.value })} /></Col>
                   <Col xs={12} md={5}><div style={{ fontSize: 11, color: '#64748B' }}>Buyer</div><Input size="small" value={header.buyer} onChange={(e) => setHeader({ ...header, buyer: e.target.value })} /></Col>
                   <Col xs={12} md={5}><div style={{ fontSize: 11, color: '#64748B' }}>Style No</div><Input size="small" value={header.styleNo} onChange={(e) => setHeader({ ...header, styleNo: e.target.value })} /></Col>
@@ -974,41 +1050,42 @@ export const ObtcChartSection: React.FC = () => {
                   <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Working Min</div><InputNumber size="small" min={60} style={{ width: '100%' }} value={header.workingMin} onChange={(v) => setHeader({ ...header, workingMin: Number(v) || 600 })} /></Col>
                   <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Operators</div><InputNumber size="small" min={1} style={{ width: '100%' }} value={header.noOfOperators} onChange={(v) => setHeader({ ...header, noOfOperators: Number(v) || 1 })} /></Col>
                   <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Allow % Factor</div><InputNumber size="small" min={1} step={0.05} style={{ width: '100%' }} value={header.allowanceFactor} onChange={(v) => setHeader({ ...header, allowanceFactor: Number(v) || 1.25 })} /></Col>
-                  <Col xs={12} md={6}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared On</div><Input size="small" type="date" value={header.preparedOn} onChange={(e) => setHeader({ ...header, preparedOn: e.target.value })} /></Col>
-                  <Col xs={12} md={6}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared By</div><Input size="small" value={header.preparedBy} onChange={(e) => setHeader({ ...header, preparedBy: e.target.value })} /></Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared On</div><Input size="small" type="date" value={header.preparedOn} onChange={(e) => setHeader({ ...header, preparedOn: e.target.value })} /></Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared By</div><Input size="small" value={header.preparedBy} onChange={(e) => setHeader({ ...header, preparedBy: e.target.value })} /></Col>
                 </Row>
-                <Space wrap size={8} style={{ marginTop: 10 }}>
-                  <Tag color="blue">Total SMV: <strong>{calc.totalSmv}</strong></Tag>
-                  <Tag>M/C SMV: <strong>{calc.machineSmv}</strong></Tag>
-                  <Tag>Manual SMV: <strong>{calc.manualSmv}</strong></Tag>
-                  <Tag color="green">Target @100%: <strong>{calc.target100}</strong></Tag>
-                  <Tag color="geekblue">Target @70%: <strong>{calc.target70}</strong></Tag>
-                  <Tag>Target/hr: <strong>{calc.targetHr70}</strong></Tag>
-                  <Tag>W/S: <strong>{calc.allocWsTotal}</strong></Tag>
-                  <Tag>MC&apos;s: <strong>{calc.allocMcTotal}</strong></Tag>
-                  <Tag color="orange">Bal Eff%: <strong>{calc.balancedEffPct}%</strong></Tag>
+                <Space wrap size={6} style={{ marginTop: 8 }}>
+                  <Tag color="blue" style={{ margin: 0 }}>Total SMV: <strong>{calc.totalSmv}</strong></Tag>
+                  <Tag style={{ margin: 0 }}>M/C SMV: <strong>{calc.machineSmv}</strong></Tag>
+                  <Tag style={{ margin: 0 }}>Manual SMV: <strong>{calc.manualSmv}</strong></Tag>
+                  <Tag color="green" style={{ margin: 0 }}>Tgt @100%: <strong>{calc.target100}</strong></Tag>
+                  <Tag color="geekblue" style={{ margin: 0 }}>Tgt @70%: <strong>{calc.target70}</strong></Tag>
+                  <Tag style={{ margin: 0 }}>W/S: <strong>{calc.allocWsTotal}</strong></Tag>
+                  <Tag style={{ margin: 0 }}>MC&apos;s: <strong>{calc.allocMcTotal}</strong></Tag>
+                  <Tag color="orange" style={{ margin: 0 }}>Bal Eff%: <strong>{calc.balancedEffPct}%</strong></Tag>
                 </Space>
               </Card>
             </Col>
             <Col xs={24} lg={8}>
-              <Card size="small" title="Thread Consumption Totals" style={{ background: '#EFF6FF', borderColor: '#BFDBFE' }}>
-                <Row gutter={[8, 6]} style={{ fontSize: 12 }}>
-                  <Col span={14}>Needle Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.needleTotalCm}</Col>
-                  <Col span={14}>Looper Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.looperTotalCm}</Col>
-                  <Col span={14}>Total Consumption (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.totalConsumptionCm}</Col>
-                  <Col span={14}>Total Consumption (mtrs)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700, color: '#1D4ED8' }}>{calc.consumptionMtrs} m</Col>
-                  <Col span={14}>Body Thread (B)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.bodyTotalM} m</Col>
-                  <Col span={14}>Contrast Thread (C)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700 }}>{calc.contrastTotalM} m</Col>
+              <Card size="small" title="Thread Totals" style={{ background: '#EFF6FF', borderColor: '#BFDBFE', height: '100%' }}>
+                <Row gutter={[8, 4]} style={{ fontSize: 12 }}>
+                  <Col span={14}>Needle / Looper (cm)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 600 }}>{calc.needleTotalCm} / {calc.looperTotalCm}</Col>
+                  <Col span={14}>Total (mtrs)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 700, color: '#1D4ED8' }}>{calc.consumptionMtrs} m</Col>
+                  <Col span={14}>Body (B) / Contrast (C)</Col><Col span={10} style={{ textAlign: 'right', fontWeight: 600 }}>{calc.bodyTotalM} / {calc.contrastTotalM} m</Col>
                 </Row>
               </Card>
             </Col>
           </Row>
 
           {/* Add Operation Buttons */}
-          <Space>
+          <Space style={{ marginTop: 8 }}>
             <Button size="small" icon={<PlusOutlined />} onClick={() => addRow('BEFORE PROCESS')}>+ Before Process Op</Button>
             <Button size="small" icon={<PlusOutlined />} onClick={() => addRow('AFTER PROCESS')}>+ After Process Op</Button>
           </Space>
+        </div>
+
+        {/* Scrollable Details Area ONLY */}
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
 
           {/* Main OB&TC Grid (Matches Excel Columns B–Q) */}
           <Table
@@ -1139,8 +1216,21 @@ export const ObtcChartSection: React.FC = () => {
               </Card>
             </Col>
           </Row>
-        </Space>
+          </Space>
+        </div>
       </Modal>
+
+      {/* Multi-Format OB + TC + Cutting OB Editable Import Preview Modal */}
+      <ObtcImportPreviewModal
+        open={previewOpen}
+        previewData={previewData}
+        existingChartId={previewExistingId}
+        onClose={() => setPreviewOpen(false)}
+        onSaved={() => {
+          setPreviewOpen(false);
+          queryClient.invalidateQueries({ queryKey: ['uploaded-ob-charts'] });
+        }}
+      />
     </Space>
   );
 };
