@@ -1,8 +1,15 @@
 import axios from 'axios';
 
+const storedBase =
+  typeof window !== 'undefined' ? window.localStorage.getItem('spt_api_base')?.trim() : '';
+const envBase = (import.meta.env.VITE_API_BASE_URL || '').trim();
+const resolvedBase = (storedBase || envBase || '/api').replace(/\/+$/, '');
+
 export const api = axios.create({
-  baseURL: '/api',
+  baseURL: resolvedBase,
 });
+
+export const API_BASE_URL = resolvedBase;
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('spt_token');

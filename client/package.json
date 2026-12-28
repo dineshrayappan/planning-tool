@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.2",
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
     "@tanstack/react-query": "^5.62.16",
     "antd": "^5.22.7",
     "axios": "^1.7.9",
@@ -20,6 +22,7 @@
     "recharts": "^2.15.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^6.2.4",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

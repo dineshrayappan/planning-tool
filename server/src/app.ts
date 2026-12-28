@@ -17,6 +17,7 @@ import uploadedMasterRoutes from './routes/uploadedMasters';
 import planningManagementRoutes from './routes/planningManagement';
 import iotRoutes from './routes/iot';
 import exportRoutes from './routes/exports';
+import notificationRoutes from './routes/notifications';
 
 const app = express();
 
@@ -92,6 +93,7 @@ app.use('/api/uploaded-masters', uploadedMasterRoutes);
 app.use('/api/planning-management', planningManagementRoutes);
 app.use('/api/iot', iotRoutes);
 app.use('/api/exports', exportRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', err);

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Card, Form, Input, Button, Typography, Space, Alert, Divider, Tag } from 'antd';
-import { LockOutlined, MailOutlined } from '@ant-design/icons';
+import { LockOutlined, MailOutlined, SettingOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { API_BASE_URL } from '../api';
 
 const DEMO_USERS = [
   { role: 'Admin', email: 'admin@plantool.local' },
@@ -17,6 +18,19 @@ export const LoginPage: React.FC = () => {
   const [form] = Form.useForm();
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [showServerCfg, setShowServerCfg] = useState(false);
+  const [serverUrl, setServerUrl] = useState(API_BASE_URL === '/api' ? '' : API_BASE_URL);
+
+  const saveServerUrl = () => {
+    const cleaned = serverUrl.trim().replace(/\/+$/, '');
+    if (!cleaned) {
+      window.localStorage.removeItem('spt_api_base');
+    } else {
+      const normalized = cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`;
+      window.localStorage.setItem('spt_api_base', normalized);
+    }
+    window.location.reload();
+  };
 
   const onFinish = async (values: { email: string; password: string }) => {
     setError('');
@@ -104,6 +118,31 @@ export const LoginPage: React.FC = () => {
             </Tag>
           ))}
         </Space>
+
+        <div style={{ textAlign: 'center', marginTop: 14 }}>
+          <Button
+            type="link"
+            size="small"
+            icon={<SettingOutlined />}
+            style={{ color: '#64748B', fontSize: 12 }}
+            onClick={() => setShowServerCfg((v) => !v)}
+          >
+            Server URL ({API_BASE_URL})
+          </Button>
+          {showServerCfg && (
+            <div style={{ marginTop: 8, textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <Input
+                size="small"
+                placeholder="https://your-app.vercel.app/api"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+              />
+              <Button size="small" type="primary" block onClick={saveServerUrl}>
+                Save &amp; Connect
+              </Button>
+            </div>
+          )}
+        </div>
       </Card>
     </div>
   );

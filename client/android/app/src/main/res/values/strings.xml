@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ESSTEE Plan</string>
+    <string name="title_activity_main">ESSTEE Plan</string>
+    <string name="package_name">com.esstee.smartplan</string>
+    <string name="custom_url_scheme">com.esstee.smartplan</string>
+</resources>

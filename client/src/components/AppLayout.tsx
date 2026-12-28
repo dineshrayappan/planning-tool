@@ -1,5 +1,5 @@
-import React from 'react';
-import { Layout, Menu, Select, Space, Typography, Button, Tag, Avatar, Tooltip } from 'antd';
+import React, { useState } from 'react';
+import { Layout, Menu, Select, Space, Typography, Button, Tag, Avatar, Tooltip, Badge, Drawer, Empty } from 'antd';
 import {
   DashboardOutlined,
   ShoppingOutlined,
@@ -15,6 +15,7 @@ import {
   CheckSquareOutlined,
   SolutionOutlined,
   ScheduleOutlined,
+  BellOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -27,11 +28,20 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout, selectedFactoryId, setSelectedFactoryId } = useAuth();
+  const [bellOpen, setBellOpen] = useState(false);
 
   const { data: factories = [] } = useQuery({
     queryKey: ['factories-selector'],
     queryFn: async () => (await api.get('/masters/factories')).data,
   });
+
+  const { data: notifDigest } = useQuery({
+    queryKey: ['notifications-digest'],
+    queryFn: async () => (await api.get('/notifications/digest')).data,
+    staleTime: 60 * 1000,
+  });
+  const unreadCritical = Number(notifDigest?.kpis?.unreadCriticalCount) || 0;
+  const unreadTotal = Number(notifDigest?.kpis?.unreadCount) || 0;
 
   const menuItems = [
     { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
@@ -44,6 +54,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     { key: '/ta-calendar', icon: <CalendarOutlined />, label: 'T&A' },
     { key: '/gantt', icon: <BarChartOutlined />, label: 'Planner Studio' },
     { key: '/actuals', icon: <CheckSquareOutlined />, label: 'Actuals' },
+    { key: '/alerts', icon: <BellOutlined />, label: 'Alerts & Digest' },
     { key: '/history', icon: <HistoryOutlined />, label: 'History' },
     { key: '/reports', icon: <LineChartOutlined />, label: 'Reports' },
   ];
@@ -157,6 +168,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </Space>
 
           <Space size={14}>
+            <Tooltip title={unreadCritical > 0 ? `${unreadCritical} critical alert(s)` : `${unreadTotal} unread alert(s)`}>
+              <Badge count={unreadTotal} size="small" color={unreadCritical > 0 ? '#DC2626' : '#475569'}>
+                <Button
+                  icon={<BellOutlined />}
+                  onClick={() => setBellOpen(true)}
+                  aria-label="Open alerts and executive digest"
+                />
+              </Badge>
+            </Tooltip>
+
             <Space size={8}>
               <Avatar
                 size="small"
@@ -197,6 +218,54 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           {children}
         </Content>
       </Layout>
+
+      <Drawer
+        open={bellOpen}
+        onClose={() => setBellOpen(false)}
+        width={420}
+        title={`Alerts & Digest (${unreadTotal} unread)`}
+        extra={
+          <Button
+            type="primary"
+            size="small"
+            onClick={() => {
+              setBellOpen(false);
+              navigate('/alerts');
+            }}
+          >
+            Open Full Screen
+          </Button>
+        }
+      >
+        {(notifDigest?.alerts || []).length === 0 ? (
+          <Empty description="No active alerts right now." />
+        ) : (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            {(notifDigest?.alerts || []).slice(0, 12).map((a: any) => (
+              <div
+                key={a.alertKey}
+                onClick={() => {
+                  setBellOpen(false);
+                  navigate(a.modulePath || '/alerts');
+                }}
+                style={{
+                  border: `1px solid ${a.severity === 'critical' ? '#FCA5A5' : '#CBD5E1'}`,
+                  background: a.severity === 'critical' ? '#FEF2F2' : '#FFFFFF',
+                  padding: '8px 10px',
+                  cursor: 'pointer',
+                  opacity: a.isRead ? 0.65 : 1,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 2 }}>
+                  <strong style={{ color: a.severity === 'critical' ? '#991B1B' : '#111827' }}>{a.title}</strong>
+                  <span style={{ color: '#64748B' }}>{a.moduleLabel}</span>
+                </div>
+                <div style={{ fontSize: 12, color: '#334155' }}>{a.message}</div>
+              </div>
+            ))}
+          </Space>
+        )}
+      </Drawer>
     </Layout>
   );
 };
