@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Card, Space, Input, Select, Button, Typography, Spin, Empty, Segmented } from 'antd';
-import { DownloadOutlined, PrinterOutlined, SearchOutlined, FileExcelOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { Card, Space, Input, Select, Button, Typography, Spin, Empty, Segmented, message } from 'antd';
+import { DownloadOutlined, PrinterOutlined, SearchOutlined, FileExcelOutlined, EditOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, downloadFile } from '../api';
 import { LinePlanSheetView } from '../components/LinePlanSheetView';
 
@@ -16,10 +16,36 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
   defaultMonth = '2027-01',
   onOrderClick,
 }) => {
+  const queryClient = useQueryClient();
   const [viewMode, setViewMode] = useState<'lineplan' | 'monthly'>('lineplan');
   const [month, setMonth] = useState<string>(defaultMonth);
   const [lineFilter, setLineFilter] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
+  const [editingCell, setEditingCell] = useState<{ orderId: string; date: string; value: string } | null>(null);
+  const [savingCell, setSavingCell] = useState(false);
+
+  const commitDailyCell = async (orderId: string, dayNum: number, rawValue: string) => {
+    const qty = Math.max(0, Math.round(Number(rawValue) || 0));
+    const dateIso = `${month}-${String(dayNum).padStart(2, '0')}`;
+    setEditingCell(null);
+    setSavingCell(true);
+    try {
+      await api.patch('/planning-management/production-board/daily-cell', { orderId, date: dateIso, qty });
+      message.success(qty > 0 ? `Updated ${dateIso} plan to ${qty} pcs — Gantt synced!` : `Cleared ${dateIso} — Gantt synced!`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['excel-ledger'] }),
+        queryClient.invalidateQueries({ queryKey: ['production-board'] }),
+        queryClient.invalidateQueries({ queryKey: ['pm-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['plans'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ]);
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || 'Could not update daily plan qty');
+    } finally {
+      setSavingCell(false);
+    }
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['excel-ledger', month],
@@ -198,6 +224,9 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
                 })}
                 <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 72, color: '#2563EB' }}>Avg / Day</th>
                 <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 74, color: '#BE123C' }}>Total</th>
+                {onOrderClick && (
+                  <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 64 }}>Edit</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -229,20 +258,59 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
                   {dayColumns.map((d) => {
                     const val = Number(r.days?.[d]) || 0;
                     const act = Number(r.actualDays?.[d]) || 0;
+                    const dateIso = `${month}-${String(d).padStart(2, '0')}`;
+                    const isEditing = editingCell?.orderId === r.orderId && editingCell?.date === dateIso;
                     return (
                       <td
                         key={d}
+                        onClick={() => {
+                          if (!sundaySet.has(d) && !isEditing) {
+                            setEditingCell({ orderId: r.orderId, date: dateIso, value: val > 0 ? String(val) : '' });
+                          }
+                        }}
                         style={{
                           border: cellBorder,
-                          padding: '5px 3px',
+                          padding: isEditing ? 1 : '5px 3px',
                           textAlign: 'center',
-                          background: sundaySet.has(d) ? '#FEF2F2' : '#FFFFFF',
+                          cursor: sundaySet.has(d) ? 'default' : 'cell',
+                          background: isEditing ? '#EFF6FF' : sundaySet.has(d) ? '#FEF2F2' : '#FFFFFF',
                           color: act > 0 ? (act >= val ? '#15803D' : '#BE123C') : '#0F172A',
                           fontWeight: val > 0 ? 500 : 400,
                         }}
-                        title={val > 0 ? `${r.styleNo} · Day ${d}: Plan ${val}${act > 0 ? ` / Actual ${act}` : ''}` : undefined}
+                        title={
+                          sundaySet.has(d)
+                            ? 'Sunday / Holiday'
+                            : `Click to edit ${r.styleNo} · ${dateIso}${val > 0 ? ` (Plan ${val})` : ''}${act > 0 ? ` / Actual ${act}` : ''}`
+                        }
                       >
-                        {val > 0 ? val : ''}
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            min={0}
+                            autoFocus
+                            disabled={savingCell}
+                            value={editingCell.value}
+                            onChange={(e) => setEditingCell({ ...editingCell, value: e.target.value })}
+                            onBlur={() => commitDailyCell(r.orderId, d, editingCell.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitDailyCell(r.orderId, d, editingCell.value);
+                              if (e.key === 'Escape') setEditingCell(null);
+                            }}
+                            style={{
+                              width: 52,
+                              height: 22,
+                              border: '1px solid #2563EB',
+                              outline: 'none',
+                              textAlign: 'center',
+                              fontSize: 11,
+                              fontWeight: 600,
+                            }}
+                          />
+                        ) : val > 0 ? (
+                          val
+                        ) : (
+                          ''
+                        )}
                       </td>
                     );
                   })}
@@ -252,6 +320,19 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
                   <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center', color: '#BE123C', fontWeight: 700 }}>
                     {r.totalMonthQty > 0 ? r.totalMonthQty.toLocaleString() : '0'}
                   </td>
+                  {onOrderClick && (
+                    <td style={{ border: cellBorder, padding: '3px 5px', textAlign: 'center' }}>
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<EditOutlined />}
+                        style={{ padding: 0, height: 20, fontSize: 11 }}
+                        onClick={() => onOrderClick(r.orderId)}
+                      >
+                        Edit
+                      </Button>
+                    </td>
+                  )}
                 </tr>
               ))}
 
@@ -282,6 +363,7 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
                 <td style={{ border: cellBorder, padding: '6px 6px', textAlign: 'center', color: '#BE123C' }}>
                   {filteredTotals.grandTotal.toLocaleString()}
                 </td>
+                {onOrderClick && <td style={{ border: cellBorder, background: '#F8FAFC' }} />}
               </tr>
             </tbody>
           </table>

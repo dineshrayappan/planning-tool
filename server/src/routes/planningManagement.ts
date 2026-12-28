@@ -2964,6 +2964,170 @@ router.get('/excel-ledger/export', requireAuth, async (req, res) => {
   }
 });
 
+// Direct inline daily cell edit from Production Quick View (Monthly 1-31 / Line Plan Sheet)
+router.patch(
+  '/production-board/daily-cell',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const { orderId, date, qty } = req.body;
+      const cleanDate = String(date || '').slice(0, 10);
+      const newQty = Math.max(0, Math.round(Number(qty) || 0));
+      if (!orderId || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        res.status(400).json({ error: 'Valid orderId and date (YYYY-MM-DD) are required' });
+        return;
+      }
+
+      const [order, profile] = await Promise.all([
+        Order.findById(orderId),
+        OrderPlanningProfile.findOne({ orderId }),
+      ]);
+      if (!order || !profile?.sewingPlan) {
+        res.status(404).json({ error: 'Scheduled sewing plan not found for this order' });
+        return;
+      }
+
+      const sched: Array<{ date: string; targetQty: number; actualQty: number; balance: number }> = [
+        ...(profile.sewingPlan.schedule || []),
+      ].map((r: any) => ({
+        date: String(r.date || '').slice(0, 10),
+        targetQty: Number(r.targetQty) || 0,
+        actualQty: Number(r.actualQty) || 0,
+        balance: Math.max(0, (Number(r.targetQty) || 0) - (Number(r.actualQty) || 0)),
+      }));
+
+      const idx = sched.findIndex((r) => r.date === cleanDate);
+      if (newQty <= 0) {
+        if (idx >= 0) sched.splice(idx, 1);
+      } else if (idx >= 0) {
+        sched[idx].targetQty = newQty;
+        sched[idx].balance = Math.max(0, newQty - sched[idx].actualQty);
+      } else {
+        sched.push({ date: cleanDate, targetQty: newQty, actualQty: 0, balance: newQty });
+      }
+      sched.sort((a, b) => a.date.localeCompare(b.date));
+
+      const totalScheduledQty = sched.reduce((s, r) => s + r.targetQty, 0);
+      const nextStart = sched[0]?.date || profile.sewingPlan.plannedStartDate;
+      const nextEnd = sched[sched.length - 1]?.date || nextStart;
+
+      profile.sewingPlan.schedule = sched;
+      profile.sewingPlan.plannedStartDate = nextStart;
+      profile.sewingPlan.plannedEndDate = nextEnd;
+      profile.sewingPlan.workingDays = Math.max(1, sched.length);
+      profile.sewingPlan.estimatedDays = Math.max(1, sched.length);
+      profile.sewingPlan.savedAt = new Date();
+      profile.sewingPlan.savedBy = req.user!.name;
+      if (totalScheduledQty > 0) {
+        profile.totalQuantity = totalScheduledQty;
+        order.totalQuantity = totalScheduledQty;
+        await order.save();
+      }
+      profile.markModified('sewingPlan');
+      await profile.save();
+
+      // Sync draft PlanVersion (never overwrite Locked)
+      const latestPv = await PlanVersion.findOne({ planId: `PLAN-${order.internalOrderNo}` }).sort({ versionNumber: -1 });
+      if (latestPv && latestPv.status !== 'Locked' && latestPv.sewingPlan) {
+        latestPv.sewingPlan.startDate = nextStart;
+        latestPv.sewingPlan.endDate = nextEnd;
+        latestPv.sewingPlan.requiredDays = Math.max(1, sched.length);
+        const eff = latestPv.snapshot?.plannedEfficiency ?? 0.6;
+        latestPv.sewingPlan.dailyTargets = sched.map((r, i) => ({
+          date: r.date,
+          dayIndex: i + 1,
+          efficiency: eff,
+          targetQty: r.targetQty,
+        }));
+        latestPv.markModified('sewingPlan');
+        await latestPv.save();
+      }
+
+      res.json({
+        ok: true,
+        orderId: String(order._id),
+        startDate: nextStart,
+        endDate: nextEnd,
+        totalQuantity: totalScheduledQty || order.totalQuantity,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
+// Direct inline daily cell edit from Cutting Board Quick View (Monthly 1-31 / Cutting Plan Sheet)
+router.patch(
+  '/cutting-board/daily-cell',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const { orderId, date, qty } = req.body;
+      const cleanDate = String(date || '').slice(0, 10);
+      const newQty = Math.max(0, Math.round(Number(qty) || 0));
+      if (!orderId || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        res.status(400).json({ error: 'Valid orderId and date (YYYY-MM-DD) are required' });
+        return;
+      }
+
+      const profile = await OrderPlanningProfile.findOne({ orderId });
+      if (!profile?.cuttingPlan) {
+        res.status(404).json({ error: 'Cutting plan not found for this order' });
+        return;
+      }
+
+      const sched: Array<{ date: string; plannedQty: number; actualQty: number; balance: number }> = [
+        ...(profile.cuttingPlan.schedule || []),
+      ].map((r: any) => ({
+        date: String(r.date || '').slice(0, 10),
+        plannedQty: Number(r.plannedQty) || 0,
+        actualQty: Number(r.actualQty) || 0,
+        balance: Math.max(0, (Number(r.plannedQty) || 0) - (Number(r.actualQty) || 0)),
+      }));
+
+      const idx = sched.findIndex((r) => r.date === cleanDate);
+      if (newQty <= 0) {
+        if (idx >= 0) sched.splice(idx, 1);
+      } else if (idx >= 0) {
+        sched[idx].plannedQty = newQty;
+        sched[idx].balance = Math.max(0, newQty - sched[idx].actualQty);
+      } else {
+        sched.push({ date: cleanDate, plannedQty: newQty, actualQty: 0, balance: newQty });
+      }
+      sched.sort((a, b) => a.date.localeCompare(b.date));
+
+      const totalPlanned = sched.reduce((s, r) => s + r.plannedQty, 0);
+      const totalActual = sched.reduce((s, r) => s + r.actualQty, 0);
+      const nextStart = sched[0]?.date || profile.cuttingPlan.cuttingStartDate;
+      const nextEnd = sched[sched.length - 1]?.date || nextStart;
+
+      profile.cuttingPlan.schedule = sched;
+      profile.cuttingPlan.cuttingStartDate = nextStart;
+      profile.cuttingPlan.cuttingEndDate = nextEnd;
+      profile.cuttingPlan.totalPlannedQty = totalPlanned;
+      profile.cuttingPlan.plannedCuttingQty = totalPlanned;
+      profile.cuttingPlan.totalActualQty = totalActual;
+      profile.cuttingPlan.pendingQty = Math.max(0, totalPlanned - totalActual);
+      profile.cuttingPlan.savedAt = new Date();
+      profile.cuttingPlan.savedBy = req.user!.name;
+      profile.markModified('cuttingPlan');
+      await profile.save();
+
+      res.json({
+        ok: true,
+        orderId: String(orderId),
+        cuttingStartDate: nextStart,
+        cuttingEndDate: nextEnd,
+        totalPlannedQty: totalPlanned,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
 // Export exact live UNIT - 1 (LINE PLAN) Excel workbook matching the UI view
 router.post('/line-plan/export-live', requireAuth, async (req, res) => {
   try {

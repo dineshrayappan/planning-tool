@@ -11,14 +11,12 @@ import { CuttingPage } from './pages/CuttingPage';
 import { SewingPage } from './pages/SewingPage';
 import { TACalendarPage } from './pages/TACalendarPage';
 import { GanttPage } from './pages/GanttPage';
-import { HeatmapPage } from './pages/HeatmapPage';
 import { ActualsPage } from './pages/ActualsPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { PlanningManagementPage } from './pages/PlanningManagementPage';
 import { ProductionPage } from './pages/ProductionPage';
 import { CuttingBoardPage } from './pages/CuttingBoardPage';
-import { ExcelSheetPage } from './pages/ExcelSheetPage';
 
 const Protected: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token } = useAuth();
@@ -35,14 +33,12 @@ export default function App() {
       <Route path="/planning-management" element={<Protected><PlanningManagementPage /></Protected>} />
       <Route path="/production" element={<Protected><ProductionPage /></Protected>} />
       <Route path="/cutting-board" element={<Protected><CuttingBoardPage /></Protected>} />
-      <Route path="/excel-sheet" element={<Protected><ExcelSheetPage /></Protected>} />
       <Route path="/masters" element={<Protected><MastersPage /></Protected>} />
       <Route path="/readiness" element={<Protected><ReadinessPage /></Protected>} />
       <Route path="/cutting" element={<Protected><CuttingPage /></Protected>} />
       <Route path="/sewing" element={<Protected><SewingPage /></Protected>} />
       <Route path="/ta-calendar" element={<Protected><TACalendarPage /></Protected>} />
       <Route path="/gantt" element={<Protected><GanttPage /></Protected>} />
-      <Route path="/heatmap" element={<Protected><HeatmapPage /></Protected>} />
       <Route path="/actuals" element={<Protected><ActualsPage /></Protected>} />
       <Route path="/history" element={<Protected><HistoryPage /></Protected>} />
       <Route path="/reports" element={<Protected><ReportsPage /></Protected>} />

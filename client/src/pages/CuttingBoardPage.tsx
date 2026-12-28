@@ -27,10 +27,13 @@ import {
   ScissorOutlined,
   TableOutlined,
   PrinterOutlined,
+  FileExcelOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { LinePlanSheetView } from '../components/LinePlanSheetView';
 
 const DARK_STYLE_PALETTE = [
   '#1E3A8A', '#065F46', '#581C87', '#7C2D12',
@@ -55,8 +58,28 @@ export const CuttingBoardPage: React.FC = () => {
   const [editingBar, setEditingBar] = useState<any | null>(null);
   const [tableRates, setTableRates] = useState<Record<string, number>>({});
   const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [quickViewMode, setQuickViewMode] = useState<'sheet' | 'monthly' | 'summary'>('sheet');
+  const [monthlyMonth, setMonthlyMonth] = useState<string>('2026-12');
+  const [editingCutCell, setEditingCutCell] = useState<{ orderId: string; date: string; value: string } | null>(null);
   const [quickViewFilter, setQuickViewFilter] = useState<'all' | 'active' | 'risk' | 'idle'>('all');
   const [quickViewSearch, setQuickViewSearch] = useState('');
+
+  const commitCuttingDailyCell = async (orderId: string, dateIso: string, rawValue: string) => {
+    const qty = Math.max(0, Math.round(Number(rawValue) || 0));
+    setEditingCutCell(null);
+    try {
+      await api.patch('/planning-management/cutting-board/daily-cell', { orderId, date: dateIso, qty });
+      message.success(qty > 0 ? `Updated ${dateIso} cutting to ${qty} pcs — Board synced!` : `Cleared ${dateIso} cutting!`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['cutting-board'] }),
+        queryClient.invalidateQueries({ queryKey: ['pm-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['production-board'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ]);
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || 'Could not update cutting daily qty');
+    }
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['cutting-board', selectedFactoryId],
@@ -116,6 +139,8 @@ export const CuttingBoardPage: React.FC = () => {
       }
       queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       setEditingBar(null);
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not update cutting schedule'),
@@ -449,8 +474,9 @@ export const CuttingBoardPage: React.FC = () => {
         </table>
       </Card>
 
-      {/* Edit Cutting Bar Modal */}
+      {/* Edit Cutting Bar Modal (always above Quick View Drawer) */}
       <Modal
+        zIndex={1300}
         title={`Edit Cutting Plan — ${editingBar?.styleNo || ''} (${editingBar?.internalOrderNo || ''})`}
         open={Boolean(editingBar)}
         onCancel={() => setEditingBar(null)}
@@ -519,24 +545,290 @@ export const CuttingBoardPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Full-Width Cutting Board Quick View (Live Table Mirror Drawer) */}
+      {/* Full-Width Cutting Board Quick View (Exact Production Excel Sheet Format + Monthly 1–31 + Table Summary) */}
       <Drawer
         title={
-          <Space>
-            <TableOutlined style={{ color: '#2563EB' }} />
-            <span>Cutting Board Quick View — Live Table Mirror</span>
+          <Space wrap>
+            {quickViewMode === 'summary' ? (
+              <TableOutlined style={{ color: '#2563EB' }} />
+            ) : (
+              <FileExcelOutlined style={{ color: '#217346' }} />
+            )}
+            <span>
+              {quickViewMode === 'sheet'
+                ? 'Cutting Quick View — UNIT - 1 (CUTTING PLAN)'
+                : quickViewMode === 'monthly'
+                ? 'Cutting Quick View — Monthly Excel Ledger'
+                : 'Cutting Board Quick View — Live Table Mirror'}
+            </span>
           </Space>
         }
         open={quickViewOpen}
         onClose={() => setQuickViewOpen(false)}
-        width="92%"
+        width="96%"
+        destroyOnClose
         extra={
-          <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
-            Print
-          </Button>
+          <Space wrap>
+            <Segmented
+              value={quickViewMode}
+              onChange={(v) => setQuickViewMode(v as 'sheet' | 'monthly' | 'summary')}
+              options={[
+                { value: 'sheet', label: 'Cutting Plan Sheet', icon: <FileExcelOutlined /> },
+                { value: 'monthly', label: 'Monthly 1–31', icon: <FileExcelOutlined /> },
+                { value: 'summary', label: 'Table Summary', icon: <TableOutlined /> },
+              ]}
+            />
+            {quickViewMode !== 'sheet' && (
+              <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+                Print
+              </Button>
+            )}
+          </Space>
         }
       >
-        {(() => {
+        {quickViewMode === 'sheet' ? (
+          <LinePlanSheetView
+            embedded
+            entityPrefix="TABLE"
+            sheetTabName="UNIT - 1 (CUTTING PLAN)"
+            syncNote="Auto-synced with Cutting Board"
+            linesOverride={tables.map((t) => ({
+              _id: String(t._id),
+              lineCode: t.resourceId,
+              name: t.name,
+            }))}
+            scheduledBarsOverride={scheduledBars.map((b) => ({
+              ...b,
+              barKey: `cut-${b.orderId}`,
+              sewingLineId: String(b.cuttingTableId),
+              sewingLineName: b.cuttingTableName || '',
+              dailyCapacity: Number(b.dailyRate) || 1000,
+              status: b.status === 'starvation' ? 'delayed' : b.status === 'tight' ? 'tight' : 'on-time',
+              deliveryDate: b.sewingStartDate || undefined,
+            }))}
+            holidaysOverride={data?.holidays || []}
+            onCellClick={(bar) => {
+              const orig = scheduledBars.find((sb) => String(sb.orderId) === String(bar.orderId));
+              if (orig) setEditingBar({ ...orig });
+            }}
+          />
+        ) : quickViewMode === 'monthly' ? (
+          (() => {
+            const [yrStr, moStr] = String(monthlyMonth || '2026-12').split('-');
+            const yr = Number(yrStr) || 2026;
+            const mo = Number(moStr) || 12;
+            const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+            const dayCols = Array.from({ length: daysInMonth }, (_, i) => i + 1);
+            const dowNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+            const mm = String(mo).padStart(2, '0');
+            const yy = String(yr).slice(-2);
+            const cellBorder = '1px solid #2F6F4E';
+            const monthPrefix = `${yr}-${mm}`;
+
+            const dayMeta = dayCols.map((d) => {
+              const dt = new Date(Date.UTC(yr, mo - 1, d));
+              return {
+                d,
+                dow: dowNames[dt.getUTCDay()],
+                dateLabel: `${String(d).padStart(2, '0')}.${mm}.${yy}`,
+                isOff: dt.getUTCDay() === 0,
+              };
+            });
+
+            const ledgerRows = scheduledBars
+              .map((b) => {
+                const tbl = tables.find((t) => String(t._id) === String(b.cuttingTableId));
+                const rate = Math.max(1, Number(b.dailyRate) || 1000);
+                const days: Record<number, number> = {};
+                let rem = Number(b.totalQuantity) || 0;
+                const cur = new Date(`${b.startDate}T00:00:00Z`);
+                let guard = 0;
+                while (cur.toISOString().slice(0, 10) <= b.endDate && rem > 0 && guard < 120) {
+                  if (cur.getUTCDay() !== 0) {
+                    const iso = cur.toISOString().slice(0, 10);
+                    const q = Math.min(rem, rate);
+                    if (iso.startsWith(monthPrefix)) {
+                      const dn = Number(iso.slice(8, 10));
+                      days[dn] = (days[dn] || 0) + q;
+                    }
+                    rem -= q;
+                  }
+                  cur.setUTCDate(cur.getUTCDate() + 1);
+                  guard++;
+                }
+                const vals = Object.values(days).filter((v) => v > 0);
+                const totalMonth = vals.reduce((s, v) => s + v, 0);
+                const avgDaily = vals.length > 0 ? Math.round(totalMonth / vals.length) : 0;
+                return {
+                  key: String(b.orderId),
+                  orig: b,
+                  tableNo: tbl?.resourceId || b.cuttingTableName || '—',
+                  styleNo: b.styleNo,
+                  orderQty: Number(b.totalQuantity) || 0,
+                  dailyQty: rate,
+                  plannedDays: Number(b.durationDays) || 1,
+                  days,
+                  avgDaily,
+                  totalMonth,
+                };
+              })
+              .sort((a, b) => a.tableNo.localeCompare(b.tableNo) || a.styleNo.localeCompare(b.styleNo));
+
+            const colTotals: Record<number, number> = {};
+            dayCols.forEach((d) => {
+              colTotals[d] = ledgerRows.reduce((s, r) => s + (r.days[d] || 0), 0);
+            });
+            const orderSum = ledgerRows.reduce((s, r) => s + r.orderQty, 0);
+            const grandTotal = ledgerRows.reduce((s, r) => s + r.totalMonth, 0);
+            const activeDayTotals = Object.values(colTotals).filter((v) => v > 0);
+            const grandAvg =
+              activeDayTotals.length > 0
+                ? Math.round(activeDayTotals.reduce((s, v) => s + v, 0) / activeDayTotals.length)
+                : 0;
+
+            return (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <Space wrap>
+                  <Input
+                    type="month"
+                    value={monthlyMonth}
+                    onChange={(e) => setMonthlyMonth(e.target.value)}
+                    style={{ width: 165 }}
+                  />
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    Click any Style No to edit its cutting table, start date, or daily rate.
+                  </Typography.Text>
+                </Space>
+                <div style={{ overflowX: 'auto', width: '100%' }}>
+                  <table style={{ borderCollapse: 'collapse', width: 'max-content', minWidth: '100%', background: '#FFFFFF', fontSize: 11.5 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'left', position: 'sticky', left: 0, zIndex: 4, background: '#FFFFFF', minWidth: 74, boxSizing: 'border-box' }}>Table No</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'left', position: 'sticky', left: 74, zIndex: 4, background: '#FFFFFF', minWidth: 112, boxSizing: 'border-box' }}>Style No</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 78 }}>Order Qty</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 72 }}>Daily Qty</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 64 }}>Days</th>
+                        {dayMeta.map((dm) => (
+                          <th
+                            key={dm.d}
+                            style={{
+                              border: cellBorder,
+                              padding: '4px 5px',
+                              textAlign: 'center',
+                              minWidth: 58,
+                              lineHeight: 1.25,
+                              background: dm.isOff ? '#FEF2F2' : '#FFFFFF',
+                              color: dm.isOff ? '#DC2626' : '#0F172A',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <div style={{ fontSize: 9, fontWeight: 700, opacity: dm.isOff ? 1 : 0.72 }}>{dm.dow}</div>
+                            <div style={{ fontSize: 10.5, fontWeight: 700 }}>{dm.dateLabel}</div>
+                          </th>
+                        ))}
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 72, color: '#2563EB' }}>Avg / Day</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 74, color: '#BE123C' }}>Total</th>
+                        <th style={{ border: cellBorder, padding: '6px 8px', textAlign: 'center', minWidth: 64 }}>Edit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ledgerRows.map((r) => (
+                        <tr key={r.key}>
+                          <td style={{ border: cellBorder, padding: '5px 8px', fontWeight: 700, position: 'sticky', left: 0, zIndex: 2, background: '#FFFFFF', boxSizing: 'border-box' }}>{r.tableNo}</td>
+                          <td
+                            onClick={() => setEditingBar({ ...r.orig })}
+                            title="Click to edit cutting slot"
+                            style={{ border: cellBorder, padding: '5px 8px', fontWeight: 600, position: 'sticky', left: 74, zIndex: 2, background: '#FFFFFF', boxSizing: 'border-box', cursor: 'pointer', color: '#1D4ED8', textDecoration: 'underline' }}
+                          >
+                            {r.styleNo}
+                          </td>
+                          <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{r.orderQty.toLocaleString()}</td>
+                          <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{r.dailyQty.toLocaleString()}</td>
+                          <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{r.plannedDays}</td>
+                          {dayMeta.map((dm) => {
+                            const dateIso = `${yr}-${mm}-${String(dm.d).padStart(2, '0')}`;
+                            const val = r.days[dm.d] || 0;
+                            const isEd = editingCutCell?.orderId === String(r.orig.orderId) && editingCutCell?.date === dateIso;
+                            return (
+                              <td
+                                key={dm.d}
+                                onClick={() => {
+                                  if (!dm.isOff && !isEd) {
+                                    setEditingCutCell({ orderId: String(r.orig.orderId), date: dateIso, value: val > 0 ? String(val) : '' });
+                                  }
+                                }}
+                                title={dm.isOff ? 'Sunday' : `Click to edit cutting qty on ${dateIso}`}
+                                style={{
+                                  border: cellBorder,
+                                  padding: isEd ? 1 : '5px 3px',
+                                  textAlign: 'center',
+                                  cursor: dm.isOff ? 'default' : 'cell',
+                                  background: isEd ? '#EFF6FF' : dm.isOff ? '#FEF2F2' : '#FFFFFF',
+                                }}
+                              >
+                                {isEd ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    autoFocus
+                                    value={editingCutCell.value}
+                                    onChange={(e) => setEditingCutCell({ ...editingCutCell, value: e.target.value })}
+                                    onBlur={() => commitCuttingDailyCell(String(r.orig.orderId), dateIso, editingCutCell.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') commitCuttingDailyCell(String(r.orig.orderId), dateIso, editingCutCell.value);
+                                      if (e.key === 'Escape') setEditingCutCell(null);
+                                    }}
+                                    style={{ width: 52, height: 22, border: '1px solid #2563EB', outline: 'none', textAlign: 'center', fontSize: 11, fontWeight: 600 }}
+                                  />
+                                ) : val > 0 ? (
+                                  val
+                                ) : (
+                                  ''
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center', color: '#2563EB', fontWeight: 700 }}>
+                            {r.avgDaily > 0 ? r.avgDaily : ''}
+                          </td>
+                          <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center', color: '#BE123C', fontWeight: 700 }}>
+                            {r.totalMonth > 0 ? r.totalMonth.toLocaleString() : '0'}
+                          </td>
+                          <td style={{ border: cellBorder, padding: '3px 5px', textAlign: 'center' }}>
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<EditOutlined />}
+                              style={{ padding: 0, height: 20, fontSize: 11 }}
+                              onClick={() => setEditingBar({ ...r.orig })}
+                            >
+                              Edit
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                      <tr style={{ background: '#F8FAFC', fontWeight: 700 }}>
+                        <td style={{ border: cellBorder, padding: '6px 8px', position: 'sticky', left: 0, zIndex: 2, background: '#F8FAFC', boxSizing: 'border-box' }} />
+                        <td style={{ border: cellBorder, padding: '6px 8px', color: '#BE123C', position: 'sticky', left: 74, zIndex: 2, background: '#F8FAFC', boxSizing: 'border-box' }}>TOTAL</td>
+                        <td style={{ border: cellBorder, padding: '6px 6px', textAlign: 'center', color: '#BE123C' }}>{orderSum.toLocaleString()}</td>
+                        <td style={{ border: cellBorder, padding: '6px 6px' }} />
+                        <td style={{ border: cellBorder, padding: '6px 6px' }} />
+                        {dayMeta.map((dm) => (
+                          <td key={dm.d} style={{ border: cellBorder, padding: '6px 3px', textAlign: 'center', color: '#BE123C', background: dm.isOff ? '#FEF2F2' : '#F8FAFC' }}>
+                            {colTotals[dm.d] > 0 ? colTotals[dm.d] : ''}
+                          </td>
+                        ))}
+                        <td style={{ border: cellBorder, padding: '6px 6px', textAlign: 'center', color: '#2563EB' }}>{grandAvg > 0 ? grandAvg : ''}</td>
+                        <td style={{ border: cellBorder, padding: '6px 6px', textAlign: 'center', color: '#BE123C' }}>{grandTotal.toLocaleString()}</td>
+                        <td style={{ border: cellBorder, background: '#F8FAFC' }} />
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </Space>
+            );
+          })()
+        ) : (() => {
           const tableSummaries = tables.map((t: any) => {
             const bars = scheduledBars
               .filter((b) => String(b.cuttingTableId) === String(t._id))

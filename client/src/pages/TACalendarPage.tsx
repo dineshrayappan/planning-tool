@@ -210,63 +210,174 @@ export const TACalendarPage: React.FC = () => {
         </Col>
       </Row>
 
-      {/* Live Order Custom T&A / WAP / Embroidery Tracker */}
-      {tnaOrders.length > 0 && (
-        <Card
-          className="stat-card"
-          style={{ marginBottom: 20 }}
-          title={`Order Custom T&A Tracker — WAP / Embroidery / Wash (${tnaOrders.length})`}
-        >
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            {tnaOrders.map((ord: any) => (
-              <div
-                key={String(ord._id)}
-                style={{
-                  border: '1px solid #E2E8F0',
-                  borderRadius: 10,
-                  padding: '12px 14px',
-                  background: '#F8FAFC',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-                  <Space wrap>
-                    <strong style={{ color: '#2563EB' }}>{ord.internalOrderNo}</strong>
-                    <span>{ord.styleNo}</span>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {ord.buyerName} · {ord.totalQuantity?.toLocaleString()} pcs · Ship {ord.shipmentDate}
-                    </Typography.Text>
-                  </Space>
-                </div>
+      {/* Live Order Custom T&A Matrix Table (Clean Industrial Teal ERP Look) */}
+      {tnaOrders.length > 0 && (() => {
+        const q = search.trim().toLowerCase();
+        const filteredCustom = tnaOrders.filter((ord: any) => {
+          const hasDelay = (ord.stages || []).some((s: any) => s.status === 'Not Received' || s.isOverdue);
+          if (filterStatus === 'delayed' && !hasDelay) return false;
+          if (filterStatus === 'ontrack' && hasDelay) return false;
+          if (!q) return true;
+          return `${ord.internalOrderNo} ${ord.styleNo} ${ord.buyerName}`.toLowerCase().includes(q);
+        });
+
+        const maxStages = Math.max(
+          0,
+          ...filteredCustom.map((o: any) => (o.stages || []).length)
+        );
+        const stageHeaders = Array.from({ length: maxStages }, (_, idx) => {
+          const sample = filteredCustom.find((o: any) => o.stages?.[idx])?.stages?.[idx]?.stageName || `Stage ${idx + 1}`;
+          return idx === 2 ? 'WAP / Embroidery' : sample;
+        });
+
+        const renderStageCell = (ord: any, idx: number) => {
+          const st = ord.stages?.[idx];
+          if (!st) return <span style={{ color: '#CBD5E1' }}>—</span>;
+
+          const isDelayed = st.status === 'Not Received' || st.isOverdue;
+          const isEarly = st.status === 'Received' && st.delayDays < 0;
+          const isDone = st.status === 'Received' && !isEarly;
+          const isSent = st.status === 'Sent';
+
+          const bg = isDelayed ? '#FFF1F2' : isEarly ? '#EFF6FF' : isDone ? '#ECFDF5' : isSent ? '#F0F9FF' : '#F8FAFC';
+          const border = isDelayed ? '#FDA4AF' : isEarly ? '#93C5FD' : isDone ? '#86EFAC' : isSent ? '#7DD3FC' : '#E2E8F0';
+          const accent = isDelayed ? '#BE123C' : isEarly ? '#1D4ED8' : isDone ? '#15803D' : isSent ? '#0369A1' : '#64748B';
+          const shortLbl = isDelayed
+            ? 'Delayed'
+            : isEarly
+            ? `Early ${Math.abs(st.delayDays)}d`
+            : isDone
+            ? 'On Time'
+            : isSent
+            ? 'In Prog'
+            : 'Pending';
+
+          return (
+            <div
+              onClick={() => setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
+              title={`${st.stageName} · ${st.vendorName || 'Internal'} · Plan: ${st.plannedReceiveDate || '—'}${st.remarks ? ` · ${st.remarks}` : ''}`}
+              style={{
+                background: bg,
+                border: `1px solid ${border}`,
+                borderRadius: 6,
+                padding: '5px 8px',
+                cursor: 'pointer',
+                textAlign: 'center',
+                lineHeight: 1.25,
+                minWidth: 108,
+              }}
+            >
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>
+                {shortLbl}
+              </div>
+              <div style={{ fontSize: 10, color: '#475569', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                {st.plannedReceiveDate ? st.plannedReceiveDate.slice(5) : '—'}
+              </div>
+            </div>
+          );
+        };
+
+        return (
+          <Card
+            className="stat-card"
+            style={{ marginBottom: 20 }}
+            bodyStyle={{ padding: 0, overflowX: 'auto' }}
+            title={
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <Space size={8}>
+                  <span style={{ color: '#0F4C5C', fontWeight: 700 }}>
+                    Order T&amp;A Stage Matrix
+                  </span>
+                  <Tag style={{ margin: 0, background: '#E6F2F5', borderColor: '#B5D2D9', color: '#0F4C5C' }}>
+                    {filteredCustom.length} orders
+                  </Tag>
+                </Space>
                 <Space wrap size={8}>
-                  {(ord.stages || []).map((st: any, idx: number) => {
-                    const color =
-                      st.status === 'Received'
-                        ? st.delayDays > 0
-                          ? 'warning'
-                          : st.delayDays < 0
-                          ? 'blue'
-                          : 'success'
-                        : st.status === 'Not Received' || st.isOverdue
-                        ? 'error'
-                        : 'default';
-                    return (
-                      <Tag
-                        key={st.stageId || idx}
-                        color={color}
-                        style={{ cursor: 'pointer', padding: '5px 10px', fontSize: 12 }}
-                        onClick={() => setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
-                      >
-                        <strong>{idx + 1}. {st.stageName}</strong> · {st.computedLabel || st.status}
-                        {st.plannedReceiveDate && ` (Plan: ${st.plannedReceiveDate})`}
-                      </Tag>
-                    );
-                  })}
+                  <Input
+                    allowClear
+                    size="small"
+                    prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+                    placeholder="Search order, style, buyer..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    style={{ width: 210 }}
+                  />
+                  <Segmented
+                    size="small"
+                    value={filterStatus}
+                    onChange={(v) => setFilterStatus(v as any)}
+                    options={[
+                      { value: 'all', label: 'All' },
+                      { value: 'delayed', label: 'Delayed' },
+                      { value: 'ontrack', label: 'On Track' },
+                    ]}
+                  />
                 </Space>
               </div>
-            ))}
-          </Space>
-        </Card>
-      )}
+            }
+          >
+            <Table
+              size="small"
+              pagination={false}
+              rowKey={(r: any) => String(r._id)}
+              dataSource={filteredCustom}
+              scroll={{ x: 1080 }}
+              locale={{ emptyText: 'No orders match this filter.' }}
+              columns={[
+                {
+                  title: 'Order / Style',
+                  fixed: 'left' as const,
+                  width: 170,
+                  render: (_: any, ord: any) => (
+                    <div style={{ lineHeight: 1.3 }}>
+                      <div style={{ fontWeight: 700, color: '#0F4C5C', fontSize: 12 }}>{ord.internalOrderNo}</div>
+                      <div style={{ fontSize: 11, color: '#334155', fontWeight: 600 }}>
+                        {ord.styleNo} <span style={{ color: '#64748B', fontWeight: 400 }}>· {ord.buyerName}</span>
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  title: 'Qty',
+                  dataIndex: 'totalQuantity',
+                  width: 76,
+                  align: 'right' as const,
+                  render: (v: number) => <strong style={{ fontSize: 11.5 }}>{Number(v || 0).toLocaleString()}</strong>,
+                },
+                {
+                  title: 'Ship',
+                  dataIndex: 'shipmentDate',
+                  width: 82,
+                  align: 'center' as const,
+                  render: (v: string) => <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{v ? v.slice(5) : '—'}</span>,
+                },
+                ...stageHeaders.map((hdr, idx) => ({
+                  title: <span style={{ fontSize: 11 }}>{idx + 1}. {hdr}</span>,
+                  key: `st-${idx}`,
+                  width: 122,
+                  align: 'center' as const,
+                  render: (_: any, ord: any) => renderStageCell(ord, idx),
+                })),
+                {
+                  title: 'Done',
+                  width: 72,
+                  align: 'center' as const,
+                  render: (_: any, ord: any) => {
+                    const stg = ord.stages || [];
+                    const done = stg.filter((s: any) => s.status === 'Received').length;
+                    const bad = stg.some((s: any) => s.status === 'Not Received' || s.isOverdue);
+                    return (
+                      <Tag color={bad ? 'error' : done === stg.length ? 'success' : 'blue'} style={{ margin: 0, fontWeight: 700 }}>
+                        {done}/{stg.length}
+                      </Tag>
+                    );
+                  },
+                },
+              ]}
+            />
+          </Card>
+        );
+      })()}
 
       {/* Custom T&A Stage Update & Variance Drawer */}
       <Drawer

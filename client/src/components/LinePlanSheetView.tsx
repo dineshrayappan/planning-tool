@@ -5,6 +5,7 @@ import {
   PrinterOutlined,
   SearchOutlined,
   SyncOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
@@ -16,6 +17,9 @@ export interface LinePlanSheetViewProps {
   holidaysOverride?: string[];
   onCellClick?: (bar: any) => void;
   embedded?: boolean;
+  entityPrefix?: string;
+  sheetTabName?: string;
+  syncNote?: string;
 }
 
 // Strictly two alternating box colors: White and Light Gray
@@ -54,6 +58,9 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
   scheduledBarsOverride,
   holidaysOverride,
   onCellClick,
+  entityPrefix = 'LINE',
+  sheetTabName = 'UNIT - 1 (LINE PLAN)',
+  syncNote = 'Auto-synced with Sewing Plans',
 }) => {
   const { selectedFactoryId } = useAuth();
   const [colorMode, setColorMode] = useState<'style' | 'status'>('style');
@@ -62,7 +69,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [exporting, setExporting] = useState<boolean>(false);
-  const [activeCell, setActiveCell] = useState<{ ref: string; value: string }>({ ref: 'A1', value: 'DATE' });
+  const [activeCell, setActiveCell] = useState<{ ref: string; value: string; bar?: any }>({ ref: 'A1', value: 'DATE' });
 
   const shouldFetch = !linesOverride || !scheduledBarsOverride;
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -339,10 +346,10 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
     setExporting(true);
     try {
       const payload = {
-        sheetTitle: 'UNIT - 1 (LINE PLAN)',
+        sheetTitle: sheetTabName,
         lines: visibleLines.map((ln, idx) => ({
           _id: String(ln._id),
-          label: `LINE - ${idx + 1}${ln.lineCode ? ` (${ln.lineCode})` : ''}`,
+          label: `${entityPrefix} - ${idx + 1}${ln.lineCode ? ` (${ln.lineCode})` : ''}`,
         })),
         rows: sheetRows.map((r) => ({
           dateIso: r.dateIso,
@@ -406,7 +413,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
           gap: 10,
         }}
       >
-        <Space wrap size={8}>
+        <Space wrap size={6}>
           <Space size={4}>
             <span style={{ fontSize: 11.5, color: '#475569', fontWeight: 600 }}>From:</span>
             <Input
@@ -414,7 +421,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
               size="small"
               value={effectiveFrom}
               onChange={(e) => setFromDate(e.target.value)}
-              style={{ width: 138 }}
+              style={{ width: 124 }}
             />
           </Space>
           <Space size={4}>
@@ -424,7 +431,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
               size="small"
               value={effectiveTo}
               onChange={(e) => setToDate(e.target.value)}
-              style={{ width: 138 }}
+              style={{ width: 124 }}
             />
           </Space>
           <Button
@@ -443,20 +450,20 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
             placeholder="Filter IO / Style..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ width: 175 }}
+            style={{ width: 145 }}
           />
           <Segmented
             size="small"
             value={colorMode}
             onChange={(v) => setColorMode(v as 'style' | 'status')}
             options={[
-              { value: 'style', label: 'White / Light Gray' },
-              { value: 'status', label: 'Status Colors' },
+              { value: 'style', label: 'White / Gray' },
+              { value: 'status', label: 'Status' },
             ]}
           />
           <Space size={4}>
             <Switch size="small" checked={activeLinesOnly} onChange={setActiveLinesOnly} />
-            <span style={{ fontSize: 11.5, color: '#475569' }}>Active lines only</span>
+            <span style={{ fontSize: 11, color: '#475569' }}>Active</span>
           </Space>
         </Space>
 
@@ -557,6 +564,23 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
             >
               {activeCell.value}
             </div>
+            {onCellClick && activeCell.bar && (
+              <Button
+                size="small"
+                type="primary"
+                icon={<EditOutlined />}
+                style={{
+                  marginRight: 4,
+                  height: 22,
+                  fontSize: 11,
+                  background: '#0F4C5C',
+                  borderColor: '#0F4C5C',
+                }}
+                onClick={() => onCellClick(activeCell.bar)}
+              >
+                Edit {activeCell.bar.styleNo} (Syncs to Gantt)
+              </Button>
+            )}
           </div>
 
           <div style={{ overflowX: 'auto', overflowY: 'auto', maxHeight: '70vh', width: '100%' }}>
@@ -666,7 +690,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                       onClick={() =>
                         setActiveCell({
                           ref: `${toExcelColLetter(1 + idx * 4)}1`,
-                          value: `LINE - ${idx + 1}${ln.lineCode ? ` (${ln.lineCode})` : ''}`,
+                          value: `${entityPrefix} - ${idx + 1}${ln.lineCode ? ` (${ln.lineCode})` : ''}`,
                         })
                       }
                       style={{
@@ -685,7 +709,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                         cursor: 'cell',
                       }}
                     >
-                      LINE - {idx + 1}
+                      {entityPrefix} - {idx + 1}
                       {ln.lineCode ? (
                         <span style={{ fontWeight: 500, fontSize: 10, marginLeft: 5, color: '#4B5563' }}>
                           {ln.lineCode}
@@ -970,7 +994,9 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                               {bar.deliveryDate ? ` · Del: ${bar.deliveryDate}` : ''}
                             </div>
                             {onCellClick && (
-                              <div style={{ opacity: 0.8, marginTop: 2 }}>Double-click to edit / adjust bar</div>
+                              <div style={{ opacity: 0.9, marginTop: 2, color: '#93C5FD' }}>
+                                Click → &quot;Edit&quot; button (or Double-click) to update Gantt
+                              </div>
                             )}
                           </div>
                         );
@@ -994,7 +1020,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                             <Tooltip title={tipTitle} mouseEnterDelay={0.35}>
                               <td
                                 style={{ ...cellBase(refIo, gridBorder), fontSize: 10.5, color: '#374151' }}
-                                onClick={() => setActiveCell({ ref: refIo, value: String(bar.internalOrderNo) })}
+                                onClick={() => setActiveCell({ ref: refIo, value: String(bar.internalOrderNo), bar })}
                                 onDoubleClick={onCellClick ? () => onCellClick(bar) : undefined}
                               >
                                 {bar.internalOrderNo}
@@ -1003,7 +1029,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                             <Tooltip title={tipTitle} mouseEnterDelay={0.35}>
                               <td
                                 style={{ ...cellBase(refStyle, gridBorder), fontSize: 11, fontWeight: 600 }}
-                                onClick={() => setActiveCell({ ref: refStyle, value: styleText })}
+                                onClick={() => setActiveCell({ ref: refStyle, value: styleText, bar })}
                                 onDoubleClick={onCellClick ? () => onCellClick(bar) : undefined}
                               >
                                 {styleText}
@@ -1012,7 +1038,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                             <Tooltip title={tipTitle} mouseEnterDelay={0.35}>
                               <td
                                 style={{ ...cellBase(refOrder, gridBorder), fontSize: 11 }}
-                                onClick={() => setActiveCell({ ref: refOrder, value: String(bar.totalQuantity) })}
+                                onClick={() => setActiveCell({ ref: refOrder, value: String(bar.totalQuantity), bar })}
                                 onDoubleClick={onCellClick ? () => onCellClick(bar) : undefined}
                               >
                                 {Number(bar.totalQuantity).toLocaleString()}
@@ -1021,7 +1047,7 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                             <Tooltip title={tipTitle} mouseEnterDelay={0.35}>
                               <td
                                 style={{ ...cellBase(refPlan, '1px solid #9CA3AF'), fontSize: 11, fontWeight: 700 }}
-                                onClick={() => setActiveCell({ ref: refPlan, value: String(planQty) })}
+                                onClick={() => setActiveCell({ ref: refPlan, value: String(planQty), bar })}
                                 onDoubleClick={onCellClick ? () => onCellClick(bar) : undefined}
                               >
                                 {planQty.toLocaleString()}
@@ -1155,10 +1181,10 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
                   alignItems: 'center',
                 }}
               >
-                UNIT - 1 (LINE PLAN)
+                {sheetTabName}
               </div>
               <span style={{ color: '#4B5563', fontSize: 11 }}>
-                Auto-synced with Sewing Plans
+                {syncNote}
               </span>
             </div>
             <span style={{ color: '#4B5563', fontSize: 11, ...fontMonoNums }}>
