@@ -1652,6 +1652,8 @@ router.post(
         orderId,
         sewingLineId,
         startDate,
+        endDate,
+        totalQuantity,
         dailyCapacity,
         assignedOperators,
         unschedule = false,
@@ -1679,6 +1681,13 @@ router.post(
         return;
       }
 
+      // If planner edited Order Quantity directly from Production / Quick View, persist to Order too
+      const newOrderQty = Number(totalQuantity);
+      if (Number.isFinite(newOrderQty) && newOrderQty > 0 && newOrderQty !== order.totalQuantity) {
+        order.totalQuantity = Math.round(newOrderQty);
+        await order.save();
+      }
+
       const line = await getDb()
         .collection('sewinglines')
         .findOne({ _id: new mongoose.Types.ObjectId(String(sewingLineId)) });
@@ -1687,14 +1696,31 @@ router.post(
         return;
       }
 
-      const cap = Math.max(1, Number(dailyCapacity) || Number(line.dailyCapacity) || 600);
       const ops = Math.max(1, Number(assignedOperators) || Number(line.standardManpower) || 25);
-      const durationDays = Math.max(1, Math.ceil(order.totalQuantity / cap));
 
-      // Compute working end date (skipping Sundays)
+      // Compute working start date (skipping Sundays)
       let cur = new Date(`${startDate}T00:00:00Z`);
       if (cur.getUTCDay() === 0) cur.setUTCDate(cur.getUTCDate() + 1);
       const cleanStart = cur.toISOString().slice(0, 10);
+
+      // If planner explicitly provided End Date >= Start Date, derive daily capacity to finish cleanly by End Date
+      let cap = Math.max(1, Number(dailyCapacity) || Number(line.dailyCapacity) || 600);
+      if (endDate && String(endDate).slice(0, 10) >= cleanStart) {
+        const endIso = String(endDate).slice(0, 10);
+        let workDaysCount = 0;
+        const probe = new Date(`${cleanStart}T00:00:00Z`);
+        let guard = 0;
+        while (probe.toISOString().slice(0, 10) <= endIso && guard < 180) {
+          if (probe.getUTCDay() !== 0) workDaysCount++;
+          probe.setUTCDate(probe.getUTCDate() + 1);
+          guard++;
+        }
+        if (workDaysCount > 0 && Number(dailyCapacity) <= 0) {
+          cap = Math.max(1, Math.ceil(order.totalQuantity / workDaysCount));
+        }
+      }
+
+      const durationDays = Math.max(1, Math.ceil(order.totalQuantity / cap));
       const scheduleRows: Array<{ date: string; targetQty: number; actualQty: number; balance: number }> = [];
       let remaining = order.totalQuantity;
       while (remaining > 0 && scheduleRows.length < 180) {

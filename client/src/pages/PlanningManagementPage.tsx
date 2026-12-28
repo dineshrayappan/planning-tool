@@ -1012,31 +1012,31 @@ export const PlanningManagementPage: React.FC = () => {
             <Select
               value={obFilter}
               onChange={(v) => setObFilter(v)}
-              style={{ width: 225 }}
+              style={{ width: 175 }}
               options={[
-                { value: 'all', label: `Total Orders / மொத்தம் (${pmFilterCounts.total})` },
-                { value: 'ob', label: `OB / OB உள்ளது (${pmFilterCounts.ob})` },
-                { value: 'non_ob', label: `Non/OB / OB இல்லை (${pmFilterCounts.nonOb})` },
+                { value: 'all', label: `Total Orders (${pmFilterCounts.total})` },
+                { value: 'ob', label: `OB (${pmFilterCounts.ob})` },
+                { value: 'non_ob', label: `Non/OB (${pmFilterCounts.nonOb})` },
               ]}
             />
             <Select
               value={sewingFilter}
               onChange={(v) => setSewingFilter(v)}
-              style={{ width: 290 }}
+              style={{ width: 205 }}
               options={[
-                { value: 'all', label: `All Plans / அனைத்து திட்டம் (${pmFilterCounts.total})` },
-                { value: 'ob_non_sewing', label: `OB + Non Sewing / திட்டமிடப்படவில்லை (${pmFilterCounts.obNonSewing})` },
-                { value: 'ob_sewing', label: `OB + Sewing / திட்டமிடப்பட்டது (${pmFilterCounts.obSewing})` },
+                { value: 'all', label: `All Plans (${pmFilterCounts.total})` },
+                { value: 'ob_non_sewing', label: `OB + Non Sewing (${pmFilterCounts.obNonSewing})` },
+                { value: 'ob_sewing', label: `OB + Sewing (${pmFilterCounts.obSewing})` },
               ]}
             />
             <Select
               value={cuttingFilter}
               onChange={(v) => setCuttingFilter(v)}
-              style={{ width: 255 }}
+              style={{ width: 190 }}
               options={[
-                { value: 'all', label: `Total (Cutting) / வெட்டுதல் (${pmFilterCounts.total})` },
-                { value: 'cutting', label: `Cutting / முடிந்தது (${pmFilterCounts.cutting})` },
-                { value: 'non_cutting', label: `Non Cutting / இல்லை (${pmFilterCounts.nonCutting})` },
+                { value: 'all', label: `Total (Cutting) (${pmFilterCounts.total})` },
+                { value: 'cutting', label: `Cutting (${pmFilterCounts.cutting})` },
+                { value: 'non_cutting', label: `Non Cutting (${pmFilterCounts.nonCutting})` },
               ]}
             />
           </Space>

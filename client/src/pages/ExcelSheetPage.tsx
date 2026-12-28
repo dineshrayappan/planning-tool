@@ -8,11 +8,13 @@ import { LinePlanSheetView } from '../components/LinePlanSheetView';
 export interface ExcelSheetPageProps {
   embedded?: boolean;
   defaultMonth?: string;
+  onOrderClick?: (orderId: string) => void;
 }
 
 export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
   embedded = false,
   defaultMonth = '2027-01',
+  onOrderClick,
 }) => {
   const [viewMode, setViewMode] = useState<'lineplan' | 'monthly'>('lineplan');
   const [month, setMonth] = useState<string>(defaultMonth);
@@ -202,7 +204,25 @@ export const ExcelSheetPage: React.FC<ExcelSheetPageProps> = ({
               {filteredRows.map((r) => (
                 <tr key={r.key}>
                   <td style={{ border: cellBorder, padding: '5px 8px', fontWeight: 700, position: 'sticky', left: 0, zIndex: 2, background: '#FFFFFF', boxSizing: 'border-box' }}>{r.lineNo}</td>
-                  <td style={{ border: cellBorder, padding: '5px 8px', fontWeight: 600, position: 'sticky', left: 74, zIndex: 2, background: '#FFFFFF', boxSizing: 'border-box' }}>{r.styleNo}</td>
+                  <td
+                    onClick={onOrderClick ? () => onOrderClick(r.orderId) : undefined}
+                    title={onOrderClick ? `Click to edit ${r.styleNo} dates & quantity` : undefined}
+                    style={{
+                      border: cellBorder,
+                      padding: '5px 8px',
+                      fontWeight: 600,
+                      position: 'sticky',
+                      left: 74,
+                      zIndex: 2,
+                      background: '#FFFFFF',
+                      boxSizing: 'border-box',
+                      cursor: onOrderClick ? 'pointer' : 'default',
+                      color: onOrderClick ? '#1D4ED8' : '#0F172A',
+                      textDecoration: onOrderClick ? 'underline' : 'none',
+                    }}
+                  >
+                    {r.styleNo}
+                  </td>
                   <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{Number(r.orderQty).toLocaleString()}</td>
                   <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{Number(r.dailyQty).toLocaleString()}</td>
                   <td style={{ border: cellBorder, padding: '5px 6px', textAlign: 'center' }}>{r.plannedDays}</td>

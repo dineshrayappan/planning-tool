@@ -369,11 +369,12 @@ export const MastersPage: React.FC = () => {
         message.success(`${currentDef.singular} ${editingRecord ? 'updated' : 'added'} manually`);
       }
       queryClient.invalidateQueries({ queryKey: ['master', activeKey] });
-      if (activeKey === 'factories' || activeKey === 'lines') {
+      if (activeKey === 'factories' || activeKey === 'lines' || activeKey === 'cutting-resources') {
         queryClient.invalidateQueries({ queryKey: ['factories-selector'] });
         queryClient.invalidateQueries({ queryKey: ['master', 'lines'] });
         queryClient.invalidateQueries({ queryKey: ['pm-order-detail'] });
         queryClient.invalidateQueries({ queryKey: ['production-board'] });
+        queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
         queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       }
       setModalOpen(false);

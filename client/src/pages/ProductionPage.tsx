@@ -258,6 +258,8 @@ export const ProductionPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['production-board'] });
       queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
       queryClient.invalidateQueries({ queryKey: ['plans'] });
       setEditingBar(null);
       setAlarm(null);
@@ -293,8 +295,8 @@ export const ProductionPage: React.FC = () => {
     if (!skipDepCheck && order.cuttingStartDate && startIso <= order.cuttingStartDate) {
       const earliestSew = addWorkingDays(order.cuttingStartDate, 2);
       setDepWarn({
-        title: 'Cutting Dependency Warning / வெட்டுதல் (Cutting) எச்சரிக்கை',
-        message: `Cutting for ${order.styleNo} starts on ${order.cuttingStartDate}. Sewing should start at least 1 working day after cutting starts (earliest: ${earliestSew}).\n\nதமிழில்: ${order.styleNo} ஸ்டைலுக்கான Cutting (வெட்டுதல்) ${order.cuttingStartDate} அன்று தொடங்குகிறது. அதன்பின் குறைந்தது 1 வேலை நாள் கழித்து ${earliestSew} அன்று Sewing தொடங்க வேண்டும்.`,
+        title: 'Cutting Dependency Warning',
+        message: `Cutting for ${order.styleNo} starts on ${order.cuttingStartDate}. Sewing should start at least 1 working day after cutting starts (earliest: ${earliestSew}).`,
         suggestedDate: earliestSew,
         order,
         targetLine,
@@ -312,8 +314,8 @@ export const ProductionPage: React.FC = () => {
       );
       if (missing.length > 0 && missing.length < order.requiredMachineTypes.length) {
         setDepWarn({
-          title: `Machine Check / இயந்திரம் சரிபார்ப்பு — ${targetLine.lineCode}`,
-          message: `${targetLine.name} may be missing required machine type(s): ${missing.join(', ')}. You can continue anyway or move to another line.\n\nதமிழில்: ${targetLine.name} லைனில் தேவையான இயந்திரம் (${missing.join(', ')}) இல்லாமல் இருக்கலாம். விரும்பினால் தொடரலாம் அல்லது வேறு லைனுக்கு மாற்றலாம்.`,
+          title: `Machine Check — ${targetLine.lineCode}`,
+          message: `${targetLine.name} may be missing required machine type(s): ${missing.join(', ')}. You can continue anyway or move to another line.`,
           order,
           targetLine,
           startIso,
@@ -394,7 +396,8 @@ export const ProductionPage: React.FC = () => {
       sewingLineId: targetLine._id,
       startDate: startIso,
       dailyCapacity: cap,
-      assignedOperators: targetLine.standardManpower,
+      totalQuantity: qty > 0 ? qty : undefined,
+      assignedOperators: order.assignedOperators || targetLine.standardManpower,
     });
   };
 
@@ -1133,6 +1136,7 @@ export const ProductionPage: React.FC = () => {
 
       {/* Connection #2 & #4: Cutting Dependency / Machine Fit Warning Modal */}
       <Modal
+        zIndex={1350}
         title={
           <Space>
             <WarningOutlined style={{ color: '#D97706' }} />
@@ -1179,10 +1183,11 @@ export const ProductionPage: React.FC = () => {
 
       {/* Line Overlap Warning Modal */}
       <Modal
+        zIndex={1350}
         title={
           <Space>
             <WarningOutlined style={{ color: '#D97706' }} />
-            <span>Line Overlap Detected / லைன் மோதல் — {overlapWarn?.targetLine?.lineCode}</span>
+            <span>Line Overlap Detected — {overlapWarn?.targetLine?.lineCode}</span>
           </Space>
         }
         open={Boolean(overlapWarn)}
@@ -1190,7 +1195,7 @@ export const ProductionPage: React.FC = () => {
         footer={
           overlapWarn && (
             <Space>
-              <Button onClick={() => setOverlapWarn(null)}>Cancel / ரத்து</Button>
+              <Button onClick={() => setOverlapWarn(null)}>Cancel</Button>
               <Button
                 type="primary"
                 onClick={() => {
@@ -1199,7 +1204,7 @@ export const ProductionPage: React.FC = () => {
                   tryPlaceOrder(w.order, w.targetLine, w.nextFreeDate, w.cap, true);
                 }}
               >
-                Auto-Shift / தானாக மாற்று ({overlapWarn.nextFreeDate})
+                Auto-Shift ({overlapWarn.nextFreeDate})
               </Button>
             </Space>
           )
@@ -1213,25 +1218,17 @@ export const ProductionPage: React.FC = () => {
               <strong>{overlapWarn.clashingBar.styleNo}</strong> ({overlapWarn.clashingBar.startDate} →{' '}
               {overlapWarn.clashingBar.endDate}) on <strong>{overlapWarn.targetLine.name}</strong>.
             </Typography.Text>
-            <Typography.Text style={{ fontSize: 12.5, color: '#334155' }}>
-              <strong>தமிழில்:</strong> {overlapWarn.targetLine.name} லைனில் ஏற்கனவே{' '}
-              <strong>{overlapWarn.clashingBar.styleNo}</strong> ({overlapWarn.clashingBar.startDate} →{' '}
-              {overlapWarn.clashingBar.endDate}) ஓடுகிறது. அதனால் <strong>{overlapWarn.order.styleNo}</strong>{' '}
-              ஸ்டைலை <strong>{overlapWarn.attemptedStart}</strong> அன்று வைக்க முடியாது.
-            </Typography.Text>
             <div style={{ fontSize: 12, color: '#475569', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '8px 12px' }}>
               Click <strong>Auto-Shift</strong> to place it right after the existing style ends on{' '}
               <strong>{overlapWarn.nextFreeDate}</strong> (delivery feasibility will be checked automatically).
-              <br />
-              <strong>தானாக மாற்று</strong> அழுத்தினால் <strong>{overlapWarn.nextFreeDate}</strong> அன்று
-              வைக்கப்பட்டு Delivery Date சரிபார்க்கப்படும்.
             </div>
           </Space>
         )}
       </Modal>
 
-      {/* Click-to-Adjust / Split Balance / Unschedule Modal */}
+      {/* Click-to-Adjust / Edit Dates & Qty / Split Balance / Unschedule Modal */}
       <Modal
+        zIndex={1300}
         title={
           editingBar
             ? `Adjust Production Bar — ${editingBar.styleNo} (${editingBar.internalOrderNo})`
@@ -1284,27 +1281,87 @@ export const ProductionPage: React.FC = () => {
                 onChange={(v) => setEditingBar({ ...editingBar, sewingLineId: v })}
               />
             </div>
-            <div>
-              <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Start Date</div>
-              <Input
-                type="date"
-                value={editingBar.startDate}
-                onChange={(e) => setEditingBar({ ...editingBar, startDate: e.target.value })}
-              />
-            </div>
-            <Space size={16}>
+            <Space size={16} wrap>
+              <div>
+                <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Start Date</div>
+                <Input
+                  type="date"
+                  style={{ width: 155 }}
+                  value={editingBar.startDate}
+                  onChange={(e) => {
+                    const ns = e.target.value;
+                    const dur = Math.max(1, Math.ceil((Number(editingBar.totalQuantity) || 1) / Math.max(1, Number(editingBar.dailyCapacity) || 600)));
+                    setEditingBar({
+                      ...editingBar,
+                      startDate: ns,
+                      endDate: ns ? addWorkingDays(ns, dur) : editingBar.endDate,
+                    });
+                  }}
+                />
+              </div>
+              <div>
+                <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Projected End Date</div>
+                <Input
+                  type="date"
+                  style={{ width: 155 }}
+                  value={editingBar.endDate}
+                  onChange={(e) => {
+                    const ne = e.target.value;
+                    if (ne && editingBar.startDate && ne >= editingBar.startDate) {
+                      const days = Math.max(1, workingDayDiff(editingBar.startDate, ne) + 1);
+                      const derivedCap = Math.max(50, Math.ceil((Number(editingBar.totalQuantity) || 1) / days));
+                      setEditingBar({
+                        ...editingBar,
+                        endDate: ne,
+                        dailyCapacity: derivedCap,
+                      });
+                    } else {
+                      setEditingBar({ ...editingBar, endDate: ne });
+                    }
+                  }}
+                />
+              </div>
+            </Space>
+            <Space size={16} wrap>
+              <div>
+                <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Order Quantity (pcs)</div>
+                <InputNumber
+                  min={1}
+                  style={{ width: 135 }}
+                  value={editingBar.totalQuantity}
+                  onChange={(v) => {
+                    const nq = Math.max(1, Number(v) || 1);
+                    const dur = Math.max(1, Math.ceil(nq / Math.max(1, Number(editingBar.dailyCapacity) || 600)));
+                    setEditingBar({
+                      ...editingBar,
+                      totalQuantity: nq,
+                      endDate: editingBar.startDate ? addWorkingDays(editingBar.startDate, dur) : editingBar.endDate,
+                    });
+                  }}
+                />
+              </div>
               <div>
                 <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Daily Output (pcs/day)</div>
                 <InputNumber
                   min={50}
+                  style={{ width: 130 }}
                   value={editingBar.dailyCapacity}
-                  onChange={(v) => setEditingBar({ ...editingBar, dailyCapacity: Number(v) || 100 })}
+                  onChange={(v) => {
+                    const nc = Math.max(50, Number(v) || 100);
+                    const dur = Math.max(1, Math.ceil((Number(editingBar.totalQuantity) || 1) / nc));
+                    setEditingBar({
+                      ...editingBar,
+                      dailyCapacity: nc,
+                      endDate: editingBar.startDate ? addWorkingDays(editingBar.startDate, dur) : editingBar.endDate,
+                    });
+                  }}
                 />
               </div>
               <div>
                 <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Manpower (MP/day)</div>
                 <InputNumber
                   min={1}
+                  style={{ width: 110 }}
                   value={editingBar.assignedOperators}
                   onChange={(v) => setEditingBar({ ...editingBar, assignedOperators: Number(v) || 1 })}
                 />
@@ -1439,7 +1496,21 @@ export const ProductionPage: React.FC = () => {
             }}
           />
         ) : quickViewMode === 'excel' ? (
-          <ExcelSheetPage embedded defaultMonth={defaultExcelMonth} />
+          <ExcelSheetPage
+            embedded
+            defaultMonth={defaultExcelMonth}
+            onOrderClick={(orderId) => {
+              const bar = scheduledBars.find((b) => String(b.orderId) === String(orderId));
+              if (bar) {
+                setEditingBar({ ...bar });
+                setSplitKeepQty(Math.max(1, Math.floor((bar.totalQuantity || 1) / 2)));
+                setSplitTargetLineId('');
+                setSplitStartDate(bar.startDate);
+              } else {
+                message.info('This order is not currently scheduled on a line.');
+              }
+            }}
+          />
         ) : (() => {
           const iotByLineNum = new Map<string, any>();
           for (const li of iotInsights?.lineInsights || []) {
@@ -1627,6 +1698,24 @@ export const ProductionPage: React.FC = () => {
                             <Tag color={v < 0 ? 'error' : v <= 2 ? 'warning' : 'success'}>
                               {v >= 0 ? `+${v}d` : `${v}d`}
                             </Tag>
+                          ),
+                        },
+                        {
+                          title: 'Action',
+                          width: 90,
+                          render: (_: any, s: any) => (
+                            <Button
+                              size="small"
+                              type="link"
+                              onClick={() => {
+                                setEditingBar({ ...s });
+                                setSplitKeepQty(Math.max(1, Math.floor((s.totalQuantity || 1) / 2)));
+                                setSplitTargetLineId('');
+                                setSplitStartDate(s.startDate);
+                              }}
+                            >
+                              Edit
+                            </Button>
                           ),
                         },
                       ]}
