@@ -60,7 +60,8 @@ export const ActualsPage: React.FC = () => {
     queryFn: async () => (await api.get('/orders')).data,
   });
 
-  // Live IoT API query — auto-refetches every 5 minutes (300000ms)
+  // Fast load from saved DB snapshot ("IOT-Data") first — avoids blocking page open on external Factovize HTTP!
+  // Clicking "Refresh Live Data" still calls /api/iot/live directly.
   const {
     data: iotResult,
     isLoading: iotLoading,
@@ -68,21 +69,42 @@ export const ActualsPage: React.FC = () => {
     error: iotError,
     refetch: refetchIot,
   } = useQuery({
-    queryKey: ['iot-live', iotDate, iotUnit, iotFloor, iotShift],
+    queryKey: ['iot-latest', iotDate, iotUnit, iotFloor, iotShift],
     enabled: activeTab === 'actual',
     refetchInterval: 5 * 60 * 1000,
     retry: 1,
     queryFn: async () => {
-      const res = await api.get('/iot/live', {
+      const res = await api.get('/iot/latest', {
         params: {
           date: iotDate,
-          date2: iotDate,
           unit_name: iotUnit,
           floor_no: iotFloor,
-          shift_type: iotShift,
         },
       });
       return res.data;
+    },
+  });
+
+  const liveRefreshMutation = useMutation({
+    mutationFn: async () =>
+      (
+        await api.get('/iot/live', {
+          params: {
+            date: iotDate,
+            date2: iotDate,
+            unit_name: iotUnit,
+            floor_no: iotFloor,
+            shift_type: iotShift,
+          },
+        })
+      ).data,
+    onSuccess: (res) => {
+      queryClient.setQueryData(['iot-latest', iotDate, iotUnit, iotFloor, iotShift], res);
+      queryClient.invalidateQueries({ queryKey: ['iot-insights', iotDate] });
+      message.success('Fetched fresh live data from Factovize IoT!');
+    },
+    onError: (err: any) => {
+      message.error(err.response?.data?.error || 'API connection is failed');
     },
   });
 
@@ -110,6 +132,8 @@ export const ActualsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['actuals'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       refetchInsights();
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not sync IoT data'),
@@ -121,6 +145,8 @@ export const ActualsPage: React.FC = () => {
       message.success('Actual production saved');
       queryClient.invalidateQueries({ queryKey: ['actuals'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       setOpen(false);
       form.resetFields();
     },
@@ -386,10 +412,10 @@ export const ActualsPage: React.FC = () => {
                       </Button>
                       <Button
                         type="primary"
-                        icon={<ReloadOutlined spin={iotFetching} />}
-                        loading={iotFetching}
+                        icon={<ReloadOutlined spin={liveRefreshMutation.isPending || iotFetching} />}
+                        loading={liveRefreshMutation.isPending || iotFetching}
                         onClick={() => {
-                          refetchIot();
+                          liveRefreshMutation.mutate();
                           refetchInsights();
                         }}
                       >
@@ -445,9 +471,15 @@ export const ActualsPage: React.FC = () => {
 
                       {(insights.stoppageAlerts?.length > 0 ||
                         insights.speedDropAlerts?.length > 0 ||
+                        insights.lateStartAlerts?.length > 0 ||
                         insights.splitSuggestions?.length > 0) && (
                         <Card size="small" style={{ background: '#FFFFFF', borderColor: '#E2E8F0' }}>
                           <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                            {(insights.lateStartAlerts || []).map((a: any, i: number) => (
+                              <Tag key={`late-${i}`} color="error" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
+                                <strong>{a.type === 'not_started' ? 'NOT STARTED:' : 'LATE START:'}</strong> {a.message}
+                              </Tag>
+                            ))}
                             {(insights.stoppageAlerts || []).map((a: any, i: number) => (
                               <Tag key={`stop-${i}`} color="error" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
                                 <strong>STOPPAGE:</strong> {a.message}

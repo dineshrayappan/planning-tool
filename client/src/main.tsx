@@ -12,6 +12,8 @@ const queryClient = new QueryClient({
     queries: {
       retry: 1,
       refetchOnWindowFocus: false,
+      staleTime: 60 * 1000, // Serve cached page data instantly for 60s on tab/page switches
+      gcTime: 10 * 60 * 1000, // Keep cache warm in memory for 10 min
     },
   },
 });

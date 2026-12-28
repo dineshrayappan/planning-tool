@@ -48,7 +48,9 @@ export const PlanningManagementPage: React.FC = () => {
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [obFilter, setObFilter] = useState<'all' | 'ob' | 'non_ob'>('all');
+  const [sewingFilter, setSewingFilter] = useState<'all' | 'ob_non_sewing' | 'ob_sewing'>('all');
+  const [cuttingFilter, setCuttingFilter] = useState<'all' | 'cutting' | 'non_cutting'>('all');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
 
   // Editable state inside the Order Planning Sheet drawer
@@ -170,16 +172,15 @@ export const PlanningManagementPage: React.FC = () => {
   });
   const [sewingSchedule, setSewingSchedule] = useState<Array<{ date: string; targetQty: number; actualQty: number }>>([]);
 
-  // Orders list enriched with Planning Management status
+  // Orders list enriched with Planning Management status (always fetches full filtered-by-search list so 3 dropdowns combine cleanly!)
   const { data: orders = [], isLoading } = useQuery({
-    queryKey: ['pm-orders', selectedFactoryId, search, statusFilter],
+    queryKey: ['pm-orders', selectedFactoryId, search],
     queryFn: async () =>
       (
         await api.get('/planning-management/orders', {
           params: {
             factoryId: selectedFactoryId || undefined,
             search: search || undefined,
-            status: statusFilter,
           },
         })
       ).data,
@@ -345,6 +346,8 @@ export const PlanningManagementPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
       queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save planning sheet'),
   });
@@ -363,6 +366,9 @@ export const PlanningManagementPage: React.FC = () => {
       message.success(`Cutting Plan saved for ${saved.internalOrderNo}!`);
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
+      queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save cutting plan'),
   });
@@ -654,6 +660,9 @@ export const PlanningManagementPage: React.FC = () => {
       }
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
+      queryClient.invalidateQueries({ queryKey: ['cutting-board'] });
       queryClient.invalidateQueries({ queryKey: ['plans'] });
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save sewing plan'),
@@ -913,6 +922,34 @@ export const PlanningManagementPage: React.FC = () => {
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save template'),
   });
 
+  const pmFilterCounts = useMemo(() => {
+    const isOb = (o: any) => o.planningStatus === 'Saved';
+    return {
+      total: orders.length,
+      ob: orders.filter(isOb).length,
+      nonOb: orders.filter((o: any) => !isOb(o)).length,
+      obNonSewing: orders.filter((o: any) => isOb(o) && !o.hasSewingPlan).length,
+      obSewing: orders.filter((o: any) => isOb(o) && o.hasSewingPlan).length,
+      cutting: orders.filter((o: any) => o.hasCuttingPlan).length,
+      nonCutting: orders.filter((o: any) => !o.hasCuttingPlan).length,
+    };
+  }, [orders]);
+
+  const filteredOrders = useMemo(
+    () =>
+      orders.filter((o: any) => {
+        const isOb = o.planningStatus === 'Saved';
+        if (obFilter === 'ob' && !isOb) return false;
+        if (obFilter === 'non_ob' && isOb) return false;
+        if (sewingFilter === 'ob_non_sewing' && !(isOb && !o.hasSewingPlan)) return false;
+        if (sewingFilter === 'ob_sewing' && !(isOb && o.hasSewingPlan)) return false;
+        if (cuttingFilter === 'cutting' && !o.hasCuttingPlan) return false;
+        if (cuttingFilter === 'non_cutting' && o.hasCuttingPlan) return false;
+        return true;
+      }),
+    [orders, obFilter, sewingFilter, cuttingFilter]
+  );
+
   return (
     <div>
       <div className="page-header">
@@ -937,15 +974,33 @@ export const PlanningManagementPage: React.FC = () => {
               style={{ width: 260 }}
             />
             <Select
-              value={statusFilter}
-              onChange={setStatusFilter}
-              style={{ width: 190 }}
+              value={obFilter}
+              onChange={(v) => setObFilter(v)}
+              style={{ width: 225 }}
               options={[
-                { value: 'All', label: 'All Orders' },
-                { value: 'Saved', label: 'OB Saved / Updated' },
-                { value: 'Not Started', label: 'OB Not Saved' },
-                { value: 'Cutting Saved', label: 'Cutting Plan Saved' },
-                { value: 'Sewing Planned', label: 'Sewing Planned' },
+                { value: 'all', label: `Total Orders / மொத்தம் (${pmFilterCounts.total})` },
+                { value: 'ob', label: `OB / OB உள்ளது (${pmFilterCounts.ob})` },
+                { value: 'non_ob', label: `Non/OB / OB இல்லை (${pmFilterCounts.nonOb})` },
+              ]}
+            />
+            <Select
+              value={sewingFilter}
+              onChange={(v) => setSewingFilter(v)}
+              style={{ width: 290 }}
+              options={[
+                { value: 'all', label: `All Plans / அனைத்து திட்டம் (${pmFilterCounts.total})` },
+                { value: 'ob_non_sewing', label: `OB + Non Sewing / திட்டமிடப்படவில்லை (${pmFilterCounts.obNonSewing})` },
+                { value: 'ob_sewing', label: `OB + Sewing / திட்டமிடப்பட்டது (${pmFilterCounts.obSewing})` },
+              ]}
+            />
+            <Select
+              value={cuttingFilter}
+              onChange={(v) => setCuttingFilter(v)}
+              style={{ width: 255 }}
+              options={[
+                { value: 'all', label: `Total (Cutting) / வெட்டுதல் (${pmFilterCounts.total})` },
+                { value: 'cutting', label: `Cutting / முடிந்தது (${pmFilterCounts.cutting})` },
+                { value: 'non_cutting', label: `Non Cutting / இல்லை (${pmFilterCounts.nonCutting})` },
               ]}
             />
           </Space>
@@ -965,7 +1020,7 @@ export const PlanningManagementPage: React.FC = () => {
         <Table
           loading={isLoading}
           rowKey="_id"
-          dataSource={orders}
+          dataSource={filteredOrders}
           pagination={{ pageSize: 12 }}
           scroll={{ x: 1080 }}
           onRow={(record: any) => {

@@ -40,9 +40,9 @@ export async function computeIotInsights(date?: string) {
   const filter: Record<string, any> = { status: 'ok' };
   if (date) filter.date = date;
 
-  let snapshot = await IotData.findOne(filter).sort({ fetchedAt: -1 }).lean();
+  let snapshot = await IotData.findOne(filter, { rawResponse: 0 }).sort({ fetchedAt: -1 }).lean();
   if (!snapshot) {
-    snapshot = await IotData.findOne({ status: 'ok' }).sort({ fetchedAt: -1 }).lean();
+    snapshot = await IotData.findOne({ status: 'ok' }, { rawResponse: 0 }).sort({ fetchedAt: -1 }).lean();
   }
   if (!snapshot || !snapshot.rows || snapshot.rows.length === 0) {
     return {
@@ -100,6 +100,107 @@ export async function computeIotInsights(date?: string) {
   const stoppageAlerts: Array<{ line: string; styleNo: string; message: string; severity: 'critical' | 'warning' }> = [];
   const speedDropAlerts: Array<{ line: string; styleNo: string; message: string; dropPct: number }> = [];
   const splitSuggestions: Array<{ fromLine: string; toLine: string; styleNo: string; message: string }> = [];
+  const lateStartAlerts: Array<{
+    orderNo: string;
+    styleNo: string;
+    lineName: string;
+    plannedStart: string;
+    actualOrToday: string;
+    lateDays: number;
+    projectedNewEnd: string;
+    message: string;
+    type: 'not_started' | 'started_late';
+  }> = [];
+
+  // Working day helpers (skipping Sundays)
+  const workDiff = (fromIso: string, toIso: string) => {
+    if (!fromIso || !toIso || toIso <= fromIso) return 0;
+    const cur = new Date(`${fromIso}T00:00:00Z`);
+    let count = 0;
+    let guard = 0;
+    while (cur.toISOString().slice(0, 10) < toIso && guard < 365) {
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      if (cur.getUTCDay() !== 0) count++;
+      guard++;
+    }
+    return count;
+  };
+  const addWork = (startIso: string, days: number) => {
+    const cur = new Date(`${startIso}T00:00:00Z`);
+    let added = 0;
+    while (added < days) {
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      if (cur.getUTCDay() !== 0) added++;
+    }
+    return cur.toISOString().slice(0, 10);
+  };
+
+  // Detect any scheduled Sewing Plan that did NOT start on plannedStartDate (or started late!)
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const iotByStyleClean = new Map<string, IIotRow>();
+  for (const r of snapshot.rows as IIotRow[]) iotByStyleClean.set(cleanStyleCode(r.styleNo), r);
+
+  for (const p of profiles as any[]) {
+    const sp = p?.sewingPlan;
+    if (!sp?.plannedStartDate) continue;
+    const plannedStart = String(sp.plannedStartDate).slice(0, 10);
+    const plannedEnd = String(sp.plannedEndDate || plannedStart).slice(0, 10);
+    const sched = Array.isArray(sp.schedule) ? [...sp.schedule].sort((a: any, b: any) => String(a.date).localeCompare(String(b.date))) : [];
+    const firstActualRow = sched.find((d: any) => (Number(d.actualQty) || 0) > 0);
+    const iotLiveRow = iotByStyleClean.get(cleanStyleCode(p.styleNo));
+    const hasLiveOutputToday = Boolean(iotLiveRow && iotLiveRow.totalPcs > 0);
+
+    if (!firstActualRow && !hasLiveOutputToday && plannedStart < todayIso) {
+      const lateDays = workDiff(plannedStart, todayIso);
+      if (lateDays > 0) {
+        const projectedNewEnd = addWork(plannedEnd >= plannedStart ? plannedEnd : todayIso, lateDays);
+        lateStartAlerts.push({
+          orderNo: p.internalOrderNo,
+          styleNo: p.styleNo,
+          lineName: sp.sewingLineName || 'Assigned Line',
+          plannedStart,
+          actualOrToday: todayIso,
+          lateDays,
+          projectedNewEnd,
+          type: 'not_started',
+          message: `${p.styleNo} (${p.internalOrderNo}): Planned sewing start ${plannedStart} NOT started — ${lateDays} working day(s) delayed! End shifts to ${projectedNewEnd}.`,
+        });
+      }
+    } else if (firstActualRow && String(firstActualRow.date).slice(0, 10) > plannedStart) {
+      const actualStart = String(firstActualRow.date).slice(0, 10);
+      const lateDays = workDiff(plannedStart, actualStart);
+      if (lateDays > 0) {
+        const projectedNewEnd = addWork(plannedEnd >= plannedStart ? plannedEnd : actualStart, lateDays);
+        lateStartAlerts.push({
+          orderNo: p.internalOrderNo,
+          styleNo: p.styleNo,
+          lineName: sp.sewingLineName || 'Assigned Line',
+          plannedStart,
+          actualOrToday: actualStart,
+          lateDays,
+          projectedNewEnd,
+          type: 'started_late',
+          message: `${p.styleNo} (${p.internalOrderNo}): Started ${lateDays} day(s) late (Plan ${plannedStart} → Actual ${actualStart}) — pushes end to ${projectedNewEnd}.`,
+        });
+      }
+    } else if (!firstActualRow && hasLiveOutputToday && snapshot.date > plannedStart) {
+      const lateDays = workDiff(plannedStart, snapshot.date);
+      if (lateDays > 0) {
+        const projectedNewEnd = addWork(plannedEnd >= plannedStart ? plannedEnd : snapshot.date, lateDays);
+        lateStartAlerts.push({
+          orderNo: p.internalOrderNo,
+          styleNo: p.styleNo,
+          lineName: sp.sewingLineName || `Line ${iotLiveRow!.line}`,
+          plannedStart,
+          actualOrToday: snapshot.date,
+          lateDays,
+          projectedNewEnd,
+          type: 'started_late',
+          message: `${p.styleNo} (${p.internalOrderNo}): First IoT output arrived ${lateDays} day(s) late (${snapshot.date} vs Plan ${plannedStart}) — pushes end to ${projectedNewEnd}.`,
+        });
+      }
+    }
+  }
 
   const lineInsights: IotLineInsight[] = (snapshot.rows as IIotRow[]).map((row) => {
     const exactKey = String(row.styleNo).toUpperCase().trim();
@@ -224,6 +325,7 @@ export async function computeIotInsights(date?: string) {
     stoppageAlerts,
     speedDropAlerts,
     splitSuggestions,
+    lateStartAlerts,
     projectedFloorTotal,
     currentFloorTotal: snapshot.grandTotalPcs,
     floorAvgEffPct: snapshot.grandAvgEfficiencyPct,
@@ -236,7 +338,7 @@ export async function syncIotSnapshotToActuals(opts?: { date?: string; enteredBy
   const filter: Record<string, any> = { status: 'ok' };
   if (opts?.date) filter.date = opts.date;
 
-  const snapshot = await IotData.findOne(filter).sort({ fetchedAt: -1 }).lean();
+  const snapshot = await IotData.findOne(filter, { rawResponse: 0 }).sort({ fetchedAt: -1 }).lean();
   if (!snapshot || !snapshot.rows || snapshot.rows.length === 0) {
     throw new Error('No IOT-Data snapshot available to sync yet.');
   }

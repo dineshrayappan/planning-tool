@@ -16,29 +16,30 @@ router.get('/dashboard', requireAuth, async (req, res) => {
   const filter: Record<string, any> = { active: { $ne: false } };
   if (factoryId) filter.factoryId = factoryId;
 
-  const orders = await Order.find(filter).lean();
   const planFilter: Record<string, any> = { status: { $ne: 'Superseded' } };
   if (factoryId) planFilter.factoryId = factoryId;
-  const allPlans = await PlanVersion.find(planFilter).sort({ planId: 1, versionNumber: -1 }).lean();
+  const actualFilter: Record<string, any> = {};
+  if (factoryId) actualFilter.factoryId = factoryId;
+  const lineFilter: Record<string, any> = { active: true };
+  if (factoryId) lineFilter.factoryId = factoryId;
+  const manpowerFilter: Record<string, any> = { active: true, isHelper: false };
+  if (factoryId) manpowerFilter.factoryId = factoryId;
+
+  // Run all Dashboard queries in parallel (cuts 6 sequential Atlas round-trips down to 1!)
+  const [orders, allPlans, actuals, lines, availableOperators, totalOperators] = await Promise.all([
+    Order.find(filter).lean(),
+    PlanVersion.find(planFilter).sort({ planId: 1, versionNumber: -1 }).lean(),
+    ActualProduction.find(actualFilter).lean(),
+    SewingLine.find(lineFilter).lean(),
+    Manpower.countDocuments({ ...manpowerFilter, availability: 'Available' }),
+    Manpower.countDocuments(manpowerFilter),
+  ]);
 
   const latestPlans = new Map<string, any>();
   for (const p of allPlans) {
     if (!latestPlans.has(p.planId)) latestPlans.set(p.planId, p);
   }
   const plans = Array.from(latestPlans.values());
-
-  const actualFilter: Record<string, any> = {};
-  if (factoryId) actualFilter.factoryId = factoryId;
-  const actuals = await ActualProduction.find(actualFilter).lean();
-
-  const lineFilter: Record<string, any> = { active: true };
-  if (factoryId) lineFilter.factoryId = factoryId;
-  const lines = await SewingLine.find(lineFilter).lean();
-
-  const manpowerFilter: Record<string, any> = { active: true, isHelper: false };
-  if (factoryId) manpowerFilter.factoryId = factoryId;
-  const availableOperators = await Manpower.countDocuments({ ...manpowerFilter, availability: 'Available' });
-  const totalOperators = await Manpower.countDocuments(manpowerFilter);
 
   const onTime = plans.filter((p) => p.deliveryForecast?.deliveryStatus === 'On time').length;
   const atRisk = plans.filter((p) => p.deliveryForecast?.deliveryStatus === 'At risk').length;

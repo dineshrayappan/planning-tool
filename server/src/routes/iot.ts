@@ -25,7 +25,7 @@ router.get('/live', requireAuth, async (req, res) => {
     });
     res.json({ ok: true, source: 'live', snapshot });
   } catch (err: any) {
-    const fallback = await IotData.findOne({ status: 'ok' }).sort({ fetchedAt: -1 }).lean();
+    const fallback = await IotData.findOne({ status: 'ok' }, { rawResponse: 0 }).sort({ fetchedAt: -1 }).lean();
     res.status(502).json({
       ok: false,
       error: 'API connection is failed',
@@ -43,7 +43,7 @@ router.get('/latest', requireAuth, async (req, res) => {
     if (req.query.unit_name) filter.unitName = String(req.query.unit_name);
     if (req.query.floor_no) filter.floorNo = String(req.query.floor_no);
 
-    const snapshot = await IotData.findOne(filter).sort({ fetchedAt: -1 }).lean();
+    const snapshot = await IotData.findOne(filter, { rawResponse: 0 }).sort({ fetchedAt: -1 }).lean();
     res.json({ ok: true, snapshot: snapshot || null });
   } catch (err: any) {
     res.status(500).json({ error: err.message });

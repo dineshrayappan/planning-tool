@@ -173,9 +173,13 @@ router.get('/orders', requireAuth, async (req, res) => {
       ];
     }
 
-    const orders = await Order.find(filter).sort({ createdAt: -1 }).lean();
-    const orderIds = orders.map((o) => o._id);
-    const profiles = await OrderPlanningProfile.find({ orderId: { $in: orderIds } }).lean();
+    // Fetch orders & planning profiles in parallel (saves 1 full Atlas round-trip)
+    const [orders, profiles] = await Promise.all([
+      Order.find(filter).sort({ createdAt: -1 }).lean(),
+      OrderPlanningProfile.find(tenantScope(req))
+        .select('orderId status totalSmv totalThreadPerGarment clonedFromType clonedFromLabel savedAt savedBy cuttingPlan.cuttingStartDate cuttingPlan.plannedCuttingQty sewingPlan.sewingLineId sewingPlan.plannedStartDate smvRows operations threadRows')
+        .lean(),
+    ]);
     const profileMap = new Map<string, any>();
     for (const p of profiles) profileMap.set(String(p.orderId), p);
 
@@ -1230,7 +1234,10 @@ router.get('/production-board', requireAuth, async (req, res) => {
       const cuttingEndDate = profile?.cuttingPlan?.cuttingEndDate || pv?.cuttingPlan?.endDate || '';
 
       // Prefer Planning Management sewingPlan; if missing, reflect saved PlanVersion sewingPlan
-      const hasProfileSew = Boolean(profile?.sewingPlan?.sewingLineId && profile?.sewingPlan?.plannedStartDate);
+      const hasProfileSew = Boolean(
+        (profile?.sewingPlan?.sewingLineId || profile?.sewingPlan?.sewingLineName) &&
+          profile?.sewingPlan?.plannedStartDate
+      );
       const hasProfileUnscheduled = profile && profile.sewingPlan === null;
       const sp = hasProfileSew
         ? profile.sewingPlan
@@ -1250,31 +1257,101 @@ router.get('/production-board', requireAuth, async (req, res) => {
             }
           : null;
 
-      if (sp && sp.sewingLineId && sp.plannedStartDate) {
+      // Resolve manual sewingLineName to matching factory line _id if sewingLineId wasn't stored
+      let resolvedLineId = sp?.sewingLineId ? String(sp.sewingLineId) : '';
+      if (!resolvedLineId && sp?.sewingLineName) {
+        const nm = String(sp.sewingLineName).trim().toLowerCase();
+        const matchLine = lines.find(
+          (l: any) =>
+            String(l.name || '').toLowerCase() === nm ||
+            String(l.lineCode || '').toLowerCase() === nm ||
+            String(l.name || '').toLowerCase().includes(nm)
+        );
+        if (matchLine) resolvedLineId = String(matchLine._id);
+      }
+
+      if (sp && resolvedLineId && sp.plannedStartDate) {
         const cap = Number(sp.dailyCapacity) > 0 ? Number(sp.dailyCapacity) : 600;
         const primaryQty = Number(sp.primaryQty) > 0 ? Number(sp.primaryQty) : (order.totalQuantity || 1);
-        const baseDurationDays = Math.max(1, Math.ceil(primaryQty / cap));
-        const baseEndDate = sp.plannedEndDate || addWorkDays(sp.plannedStartDate, baseDurationDays);
+        const rawSchedule = [...(sp.schedule || [])]
+          .filter((r: any) => r?.date)
+          .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
 
-        // Compute shortfall from days where actualQty > 0 && actualQty < targetQty
+        // Respect exact planned start & end date from Sewing Plan;
+        // guard against inverted dates (02-01 -> 31-12) or unrealistic year-long typos (2026-01-02 -> 2026-12-31 for 2,800 pcs)
+        const baseStartDate = String(sp.plannedStartDate).slice(0, 10);
+        const expectedDur = Math.max(1, Math.ceil(primaryQty / cap));
+        const fallbackDur = Math.max(1, rawSchedule.length > 0 && rawSchedule.length <= expectedDur * 3 + 5 ? rawSchedule.length : expectedDur);
+        const rawEnd = sp.plannedEndDate ? String(sp.plannedEndDate).slice(0, 10) : '';
+        const rawSpan = rawEnd && rawEnd >= baseStartDate ? workingDiff(baseStartDate, rawEnd) + 1 : 0;
+        const baseEndDate =
+          rawSpan > 0 && rawSpan <= Math.max(expectedDur * 3 + 5, 25)
+            ? rawEnd
+            : addWorkDays(baseStartDate, fallbackDur);
+        const baseDurationDays = Math.max(1, workingDiff(baseStartDate, baseEndDate) + 1);
+
+        // Exact NET cumulative shortfall carry-forward:
+        // If Day 1 did 250/700 (-450) and Day 2 caught up with 1,150/700 (+450) => netShortfall = 0 (NO delay!)
+        // If overall 2,000 has 1,700 done by 01-01 => netShortfall = 300 => extends +1 working day!
+        let lastActualIdx = -1;
+        rawSchedule.forEach((row: any, idx: number) => {
+          if ((Number(row.actualQty) || 0) > 0) lastActualIdx = idx;
+        });
+
         let shortfallQty = 0;
-        for (const row of sp.schedule || []) {
-          const tgt = Number(row.targetQty) || 0;
-          const act = Number(row.actualQty) || 0;
-          if (act > 0 && act < tgt) {
-            shortfallQty += tgt - act;
+        let totalActualSoFar = 0;
+        if (lastActualIdx >= 0) {
+          let plannedUpTo = 0;
+          let actualUpTo = 0;
+          for (let i = 0; i <= lastActualIdx; i++) {
+            plannedUpTo += Number(rawSchedule[i].targetQty) || 0;
+            actualUpTo += Number(rawSchedule[i].actualQty) || 0;
           }
+          totalActualSoFar = actualUpTo;
+          shortfallQty = Math.max(0, plannedUpTo - actualUpTo);
         }
+
         const extendedDays = shortfallQty > 0 ? Math.ceil(shortfallQty / cap) : 0;
+
+        // Detect Late Start / Not Started on Planned Sewing Start Date!
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const firstActualRow = rawSchedule.find((row: any) => (Number(row.actualQty) || 0) > 0);
+        let lateStartDays = 0;
+        let lateStartStatus: 'on-time' | 'not-started' | 'started-late' = 'on-time';
+        if (!firstActualRow && baseStartDate < todayIso) {
+          lateStartDays = Math.max(0, workingDiff(baseStartDate, todayIso));
+          if (lateStartDays > 0) lateStartStatus = 'not-started';
+        } else if (firstActualRow && String(firstActualRow.date).slice(0, 10) > baseStartDate) {
+          lateStartDays = Math.max(0, workingDiff(baseStartDate, String(firstActualRow.date).slice(0, 10)));
+          if (lateStartDays > 0) lateStartStatus = 'started-late';
+        }
+
+        // Only auto-shift realistic active delays (<= 30 working days);
+        // stale/typo historical dates (> 30d old) show the Late warning badge WITHOUT blasting other styles into next year!
+        const appliedShift = lateStartDays > 0 && lateStartDays <= 30 ? lateStartDays : 0;
         const totalDurationDays = baseDurationDays + extendedDays;
+        const effectiveStartDate =
+          appliedShift > 0
+            ? addWorkDays(baseStartDate, appliedShift + 1)
+            : lateStartDays > 30
+            ? todayIso
+            : baseStartDate;
         const effectiveEndDate =
-          extendedDays > 0 ? addWorkDays(baseEndDate, extendedDays + 1) : baseEndDate;
+          appliedShift > 0 || extendedDays > 0 || lateStartDays > 30
+            ? addWorkDays(effectiveStartDate, totalDurationDays)
+            : baseEndDate;
 
         const delDate = order.shipmentDate || order.requiredDeliveryDate;
         const bufferDays = workingDiff(effectiveEndDate, delDate);
         const status = bufferDays < 0 ? 'delayed' : bufferDays <= 2 ? 'tight' : 'on-time';
 
         const hasSplits = Array.isArray(sp.splitAllocations) && sp.splitAllocations.length > 0;
+        const dayTargets: Record<string, number> = {};
+        for (const row of rawSchedule) {
+          const ds = String(row.date || '').slice(0, 10);
+          const tq = Number(row.targetQty) || 0;
+          if (ds && tq > 0) dayTargets[ds] = (dayTargets[ds] || 0) + tq;
+        }
 
         scheduledBars.push({
           barKey: `${order._id}::primary`,
@@ -1285,18 +1362,25 @@ router.get('/production-board', requireAuth, async (req, res) => {
           styleDescription: order.styleDescription,
           totalQuantity: primaryQty,
           fullOrderQuantity: order.totalQuantity,
+          totalActualSoFar,
           isSplit: hasSplits,
           splitLabel: hasSplits ? 'P1' : undefined,
           deliveryDate: delDate,
-          sewingLineId: String(sp.sewingLineId),
+          sewingLineId: resolvedLineId,
           sewingLineName: sp.sewingLineName || '',
-          startDate: sp.plannedStartDate,
+          startDate: effectiveStartDate,
+          originalStartDate: baseStartDate,
           baseEndDate,
           endDate: effectiveEndDate,
           durationDays: totalDurationDays,
           extendedDays,
+          lateStartDays,
+          lateStartStatus,
+          pushedDays: 0,
+          pushedByStyle: '',
           shortfallQty,
           dailyCapacity: cap,
+          dayTargets,
           assignedOperators: Number(sp.assignedOperators) || 25,
           totalSmv: profile?.totalSmv || pv?.snapshot?.garmentSmv || 12,
           bufferDays,
@@ -1361,6 +1445,43 @@ router.get('/production-board', requireAuth, async (req, res) => {
           cuttingStartDate,
           cuttingEndDate,
         });
+      }
+    }
+
+    // Same-line dynamic cascade push (ripple shift):
+    // If Style A on Line 1 overruns into Style B's start date, Style B automatically pushes to the next working day!
+    const byLine = new Map<string, any[]>();
+    for (const bar of scheduledBars) {
+      const k = String(bar.sewingLineId);
+      if (!byLine.has(k)) byLine.set(k, []);
+      byLine.get(k)!.push(bar);
+    }
+    for (const lineBars of byLine.values()) {
+      lineBars.sort(
+        (a, b) =>
+          String(a.startDate).localeCompare(String(b.startDate)) ||
+          String(a.internalOrderNo).localeCompare(String(b.internalOrderNo))
+      );
+      let prevBar: any = null;
+      for (const bar of lineBars) {
+        if (
+          prevBar &&
+          (prevBar.extendedDays > 0 || (prevBar.lateStartDays > 0 && prevBar.lateStartDays <= 30) || prevBar.pushedDays > 0) &&
+          bar.startDate <= prevBar.endDate
+        ) {
+          const newStart = addWorkDays(prevBar.endDate, 2);
+          const pushedDays = Math.max(1, workingDiff(bar.startDate, newStart));
+          const newEnd = addWorkDays(newStart, Math.max(1, bar.durationDays));
+          const newBuf = bar.deliveryDate ? workingDiff(newEnd, bar.deliveryDate) : bar.bufferDays;
+          bar.originalStartDate = bar.startDate;
+          bar.startDate = newStart;
+          bar.endDate = newEnd;
+          bar.pushedDays = pushedDays;
+          bar.pushedByStyle = prevBar.styleNo;
+          bar.bufferDays = newBuf;
+          bar.status = newBuf < 0 ? 'delayed' : newBuf <= 2 ? 'tight' : 'on-time';
+        }
+        prevBar = bar;
       }
     }
 
@@ -2400,5 +2521,504 @@ router.post(
     }
   }
 );
+
+// ---------- Clean Monthly Excel Sheet Ledger (1..31 Grid matching screenshot) ----------
+async function buildExcelLedgerData(month: string, req: any) {
+  const [yearStr, monStr] = month.split('-');
+  const year = Number(yearStr) || new Date().getUTCFullYear();
+  const mon = Number(monStr) || new Date().getUTCMonth() + 1;
+  const daysInMonth = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+
+  const [lines, orders, profiles] = await Promise.all([
+    getDb().collection('sewinglines').find({ active: { $ne: false } }).sort({ lineCode: 1 }).toArray(),
+    Order.find({ active: { $ne: false }, ...tenantScope(req) }).sort({ shipmentDate: 1 }).lean(),
+    OrderPlanningProfile.find(tenantScope(req))
+      .select('orderId totalQuantity sewingPlan')
+      .lean(),
+  ]);
+
+  const lineNameById = new Map<string, string>();
+  const lineCodeById = new Map<string, string>();
+  for (const l of lines) {
+    lineNameById.set(String(l._id), String(l.name || l.lineCode || ''));
+    lineCodeById.set(String(l._id), String(l.lineCode || l.name || ''));
+  }
+
+  const profileMap = new Map<string, any>();
+  for (const p of profiles) profileMap.set(String(p.orderId), p);
+
+  const monthPrefix = `${year}-${String(mon).padStart(2, '0')}-`;
+  const sundayDays: number[] = [];
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dt = new Date(Date.UTC(year, mon - 1, d));
+    if (dt.getUTCDay() === 0) sundayDays.push(d);
+  }
+
+  const rows: Array<{
+    key: string;
+    orderId: string;
+    orderNo: string;
+    lineNo: string;
+    styleNo: string;
+    orderQty: number;
+    dailyQty: number;
+    plannedDays: number;
+    days: Record<number, number>;
+    actualDays: Record<number, number>;
+    avgDaily: number;
+    totalMonthQty: number;
+  }> = [];
+
+  for (const o of orders) {
+    const p = profileMap.get(String(o._id));
+    const sp = p?.sewingPlan;
+    if (!sp || (!sp.plannedStartDate && !(sp.schedule || []).length)) continue;
+
+    const lineIdStr = sp.sewingLineId ? String(sp.sewingLineId) : '';
+    const lineNo =
+      lineCodeById.get(lineIdStr) ||
+      sp.sewingLineName ||
+      lineNameById.get(lineIdStr) ||
+      '—';
+    const orderQty = Number(o.totalQuantity) || 0;
+    const dailyQty = Math.max(1, Number(sp.dailyCapacity) || 600);
+    const sched = Array.isArray(sp.schedule) ? sp.schedule : [];
+
+    const days: Record<number, number> = {};
+    const actualDays: Record<number, number> = {};
+
+    if (sched.length > 0) {
+      for (const s of sched) {
+        const dStr = String(s.date || '').slice(0, 10);
+        if (!dStr.startsWith(monthPrefix)) continue;
+        const dayNum = Number(dStr.slice(8, 10));
+        if (dayNum >= 1 && dayNum <= daysInMonth) {
+          days[dayNum] = (days[dayNum] || 0) + (Number(s.targetQty) || 0);
+          if ((Number(s.actualQty) || 0) > 0) {
+            actualDays[dayNum] = (actualDays[dayNum] || 0) + (Number(s.actualQty) || 0);
+          }
+        }
+      }
+    } else if (sp.plannedStartDate) {
+      // Fallback: distribute orderQty across working days starting from plannedStartDate
+      let rem = orderQty;
+      const cur = new Date(`${String(sp.plannedStartDate).slice(0, 10)}T00:00:00Z`);
+      let guard = 0;
+      while (rem > 0 && guard < 120) {
+        if (cur.getUTCDay() !== 0) {
+          const iso = cur.toISOString().slice(0, 10);
+          const q = Math.min(rem, dailyQty);
+          if (iso.startsWith(monthPrefix)) {
+            const dayNum = Number(iso.slice(8, 10));
+            days[dayNum] = (days[dayNum] || 0) + q;
+          }
+          rem -= q;
+        }
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        guard++;
+      }
+    }
+
+    const activeVals = Object.values(days).filter((v) => v > 0);
+    const totalMonthQty = activeVals.reduce((s, v) => s + v, 0);
+    const avgDaily =
+      activeVals.length > 0 ? Number((totalMonthQty / activeVals.length).toFixed(0)) : 0;
+    const plannedDays = Math.max(
+      1,
+      Number(sp.workingDays) || sched.length || Math.ceil(orderQty / dailyQty)
+    );
+
+    rows.push({
+      key: String(o._id),
+      orderId: String(o._id),
+      orderNo: o.internalOrderNo,
+      lineNo,
+      styleNo: o.styleNo,
+      orderQty,
+      dailyQty,
+      plannedDays,
+      days,
+      actualDays,
+      avgDaily,
+      totalMonthQty,
+    });
+  }
+
+  // Sort by line number (L1, L2, ...) then style
+  rows.sort(
+    (a, b) =>
+      a.lineNo.localeCompare(b.lineNo, undefined, { numeric: true }) ||
+      a.styleNo.localeCompare(b.styleNo)
+  );
+
+  // Column totals for 1..daysInMonth
+  const columnTotals: Record<number, number> = {};
+  for (let d = 1; d <= daysInMonth; d++) {
+    columnTotals[d] = rows.reduce((s, r) => s + (r.days[d] || 0), 0);
+  }
+  const grandTotal = rows.reduce((s, r) => s + r.totalMonthQty, 0);
+  const nonZeroDayCols = Object.values(columnTotals).filter((v) => v > 0);
+  const grandAvg =
+    nonZeroDayCols.length > 0
+      ? Math.round(nonZeroDayCols.reduce((s, v) => s + v, 0) / nonZeroDayCols.length)
+      : 0;
+
+  return { month: `${year}-${String(mon).padStart(2, '0')}`, daysInMonth, sundayDays, rows, columnTotals, grandTotal, grandAvg };
+}
+
+router.get('/excel-ledger', requireAuth, async (req, res) => {
+  try {
+    const month = String(req.query.month || new Date().toISOString().slice(0, 7));
+    const data = await buildExcelLedgerData(month, req);
+    res.json(data);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/excel-ledger/export', requireAuth, async (req, res) => {
+  try {
+    const month = String(req.query.month || new Date().toISOString().slice(0, 7));
+    const data = await buildExcelLedgerData(month, req);
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(`LINE SHEET ${data.month}`, {
+      views: [{ state: 'frozen', xSplit: 5, ySplit: 1 }],
+    });
+
+    const thinGreen: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FF2F6F4E' } },
+      left: { style: 'thin', color: { argb: 'FF2F6F4E' } },
+      bottom: { style: 'thin', color: { argb: 'FF2F6F4E' } },
+      right: { style: 'thin', color: { argb: 'FF2F6F4E' } },
+    };
+    const sundayFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    const headerFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+    const totalFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+
+    const headers = [
+      'Line No',
+      'Style No',
+      'Order Qty',
+      'Daily Qty',
+      'Planned Days',
+      ...Array.from({ length: data.daysInMonth }, (_, i) => String(i + 1)),
+      'Avg / Day',
+      'Total',
+    ];
+
+    const hdrRow = ws.addRow(headers);
+    hdrRow.height = 22;
+    hdrRow.eachCell((cell, colNumber) => {
+      cell.font = {
+        bold: true,
+        size: 10,
+        color: {
+          argb:
+            colNumber === headers.length - 1
+              ? 'FF2563EB'
+              : colNumber === headers.length
+              ? 'FFBE123C'
+              : 'FF0F172A',
+        },
+      };
+      cell.fill = headerFill;
+      cell.alignment = { vertical: 'middle', horizontal: colNumber <= 2 ? 'left' : 'center' };
+      cell.border = thinGreen;
+    });
+
+    ws.getColumn(1).width = 11;
+    ws.getColumn(2).width = 15;
+    ws.getColumn(3).width = 11;
+    ws.getColumn(4).width = 10;
+    ws.getColumn(5).width = 12;
+    for (let d = 1; d <= data.daysInMonth; d++) ws.getColumn(5 + d).width = 6;
+    ws.getColumn(headers.length - 1).width = 11;
+    ws.getColumn(headers.length).width = 11;
+
+    data.rows.forEach((r) => {
+      const rowVals = [
+        r.lineNo,
+        r.styleNo,
+        r.orderQty,
+        r.dailyQty,
+        r.plannedDays,
+        ...Array.from({ length: data.daysInMonth }, (_, i) => r.days[i + 1] || ''),
+        r.avgDaily || '',
+        r.totalMonthQty || 0,
+      ];
+      const er = ws.addRow(rowVals);
+      er.eachCell((cell, colNumber) => {
+        cell.border = thinGreen;
+        cell.font = {
+          size: 9.5,
+          bold: colNumber <= 2 || colNumber >= headers.length - 1,
+          color: {
+            argb:
+              colNumber === headers.length - 1
+                ? 'FF2563EB'
+                : colNumber === headers.length
+                ? 'FFBE123C'
+                : 'FF0F172A',
+          },
+        };
+        cell.alignment = { vertical: 'middle', horizontal: colNumber <= 2 ? 'left' : 'center' };
+        const dayIdx = colNumber - 5;
+        if (dayIdx >= 1 && dayIdx <= data.daysInMonth && data.sundayDays.includes(dayIdx)) {
+          cell.fill = sundayFill;
+        }
+      });
+    });
+
+    const totalRowVals = [
+      '',
+      'TOTAL',
+      data.rows.reduce((s, r) => s + r.orderQty, 0),
+      '',
+      '',
+      ...Array.from({ length: data.daysInMonth }, (_, i) => data.columnTotals[i + 1] || ''),
+      data.grandAvg || '',
+      data.grandTotal || 0,
+    ];
+    const tr = ws.addRow(totalRowVals);
+    tr.eachCell((cell, colNumber) => {
+      cell.border = thinGreen;
+      cell.fill = totalFill;
+      cell.font = {
+        bold: true,
+        size: 10,
+        color: { argb: colNumber === headers.length - 1 ? 'FF2563EB' : 'FFBE123C' },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: colNumber <= 2 ? 'left' : 'center' };
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="line-plan-sheet-${data.month}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export exact live UNIT - 1 (LINE PLAN) Excel workbook matching the UI view
+router.post('/line-plan/export-live', requireAuth, async (req, res) => {
+  try {
+    const sheetTitle = String(req.body?.sheetTitle || 'UNIT - 1 (LINE PLAN)').slice(0, 31);
+    const linesInput: Array<{ _id: string; label: string }> = Array.isArray(req.body?.lines)
+      ? req.body.lines.slice(0, 30)
+      : [];
+    const rowsInput: Array<{
+      dateIso: string;
+      dateLabel: string;
+      isOff: boolean;
+      cells: Array<{
+        ioNo: string;
+        styleNo: string;
+        orderQty: number | null;
+        planQty: number | null;
+        bgHex: string;
+      } | null>;
+      rowTotal: number;
+    }> = Array.isArray(req.body?.rows) ? req.body.rows.slice(0, 240) : [];
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(sheetTitle || 'UNIT - 1 (LINE PLAN)', {
+      views: [{ state: 'frozen', xSplit: 1, ySplit: 2 }],
+    });
+
+    const headerFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE5E7EB' } };
+    const sundayFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3F4F6' } };
+    const totalFill: ExcelJS.Fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF9FAFB' } };
+    const thinBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      left: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      bottom: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      right: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+    };
+
+    const toArgb = (hex?: string) => {
+      const clean = String(hex || '').replace('#', '').trim();
+      return /^[0-9a-fA-F]{6}$/.test(clean) ? `FF${clean.toUpperCase()}` : 'FFFFFFFF';
+    };
+
+    const colLetter = (n: number) => {
+      let s = '';
+      let x = n;
+      while (x > 0) {
+        const mod = (x - 1) % 26;
+        s = String.fromCharCode(65 + mod) + s;
+        x = Math.floor((x - mod) / 26);
+      }
+      return s;
+    };
+
+    // Row 1 & 2: DATE (merged vertically)
+    ws.mergeCells('A1:A2');
+    const dateHdr = ws.getCell('A1');
+    dateHdr.value = 'DATE';
+    dateHdr.fill = headerFill;
+    dateHdr.font = { name: 'Calibri', bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    dateHdr.alignment = { vertical: 'middle', horizontal: 'center' };
+    dateHdr.border = thinBorder;
+    ws.getCell('A2').border = thinBorder;
+    ws.getColumn(1).width = 12;
+
+    const planCols: number[] = [];
+    let col = 2;
+    for (const ln of linesInput) {
+      const startCol = col;
+      const endCol = col + 3;
+      ws.mergeCells(1, startCol, 1, endCol);
+      const lh = ws.getCell(1, startCol);
+      lh.value = String(ln.label || 'LINE');
+      lh.fill = headerFill;
+      lh.font = { name: 'Calibri', bold: true, size: 11, color: { argb: 'FF0F172A' } };
+      lh.alignment = { vertical: 'middle', horizontal: 'center' };
+
+      ['IO.NO', 'STYLE NO', 'ORDER QTY', 'PLAN QTY'].forEach((sub, idx) => {
+        const c2 = ws.getCell(2, startCol + idx);
+        c2.value = sub;
+        c2.fill = headerFill;
+        c2.font = { name: 'Calibri', bold: true, size: 10, color: { argb: 'FF0F172A' } };
+        c2.alignment = { vertical: 'middle', horizontal: 'center' };
+        c2.border = thinBorder;
+        ws.getCell(1, startCol + idx).border = thinBorder;
+        ws.getColumn(startCol + idx).width = idx === 0 ? 15 : idx === 1 ? 16 : 11;
+      });
+      planCols.push(endCol);
+      col += 4;
+    }
+
+    const totalCol = col;
+    ws.mergeCells(1, totalCol, 2, totalCol);
+    const th = ws.getCell(1, totalCol);
+    th.value = 'TOTAL';
+    th.fill = headerFill;
+    th.font = { name: 'Calibri', bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    th.alignment = { vertical: 'middle', horizontal: 'center' };
+    th.border = thinBorder;
+    ws.getCell(2, totalCol).border = thinBorder;
+    ws.getColumn(totalCol).width = 12;
+
+    ws.getRow(1).height = 22;
+    ws.getRow(2).height = 24;
+
+    let rowIdx = 3;
+    for (const r of rowsInput) {
+      const er = ws.getRow(rowIdx);
+      er.height = 19;
+      if (r.isOff) {
+        er.getCell(1).value = r.dateLabel || 'Sunday';
+        for (let c = 1; c <= totalCol; c++) {
+          const cell = er.getCell(c);
+          cell.fill = sundayFill;
+          cell.border = thinBorder;
+          cell.font = { name: 'Calibri', bold: true, size: 10, color: { argb: 'FF1F2937' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        }
+        if (totalCol > 2) {
+          ws.mergeCells(rowIdx, 2, rowIdx, totalCol - 1);
+          const isSun = r.dateIso && new Date(`${r.dateIso}T00:00:00Z`).getUTCDay() === 0;
+          er.getCell(2).value = isSun ? 'SUNDAY' : 'HOLIDAY';
+          er.getCell(2).font = { name: 'Calibri', bold: true, size: 10, color: { argb: 'FF6B7280' } };
+          er.getCell(2).alignment = { vertical: 'middle', horizontal: 'left' };
+        }
+        rowIdx++;
+        continue;
+      }
+
+      const dCell = er.getCell(1);
+      dCell.value = r.dateLabel;
+      dCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      dCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      dCell.border = thinBorder;
+
+      for (let i = 0; i < linesInput.length; i++) {
+        const baseC = 2 + i * 4;
+        const item = r.cells?.[i];
+        if (item) {
+          const fill: ExcelJS.Fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: toArgb(item.bgHex) },
+          };
+          const vals = [item.ioNo, item.styleNo, item.orderQty ?? '', item.planQty ?? ''];
+          vals.forEach((v, sIdx) => {
+            const c = er.getCell(baseC + sIdx);
+            c.value = v;
+            c.fill = fill;
+            c.border = thinBorder;
+            c.font = { name: 'Calibri', size: 10, bold: sIdx === 3, color: { argb: 'FF0F172A' } };
+            c.alignment = { vertical: 'middle', horizontal: 'center' };
+          });
+        } else {
+          for (let sIdx = 0; sIdx < 4; sIdx++) {
+            const c = er.getCell(baseC + sIdx);
+            c.border = thinBorder;
+          }
+        }
+      }
+
+      const tc = er.getCell(totalCol);
+      if (planCols.length > 0) {
+        tc.value = {
+          formula: `SUM(${planCols.map((pc) => `${colLetter(pc)}${rowIdx}`).join(',')})`,
+          result: r.rowTotal || 0,
+        };
+      } else {
+        tc.value = r.rowTotal || 0;
+      }
+      tc.fill = totalFill;
+      tc.border = thinBorder;
+      tc.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      tc.alignment = { vertical: 'middle', horizontal: 'center' };
+      rowIdx++;
+    }
+
+    // Bottom TOTAL summary row
+    const sumRow = ws.getRow(rowIdx);
+    sumRow.height = 22;
+    sumRow.getCell(1).value = 'TOTAL';
+    sumRow.getCell(1).fill = headerFill;
+    sumRow.getCell(1).border = thinBorder;
+    sumRow.getCell(1).font = { name: 'Calibri', bold: true, size: 10 };
+    sumRow.getCell(1).alignment = { vertical: 'middle', horizontal: 'center' };
+
+    for (let c = 2; c < totalCol; c++) {
+      const cell = sumRow.getCell(c);
+      cell.fill = headerFill;
+      cell.border = thinBorder;
+      if (planCols.includes(c) && rowIdx > 3) {
+        const L = colLetter(c);
+        cell.value = { formula: `SUM(${L}3:${L}${rowIdx - 1})` };
+        cell.font = { name: 'Calibri', bold: true, size: 10 };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      }
+    }
+    const grandCell = sumRow.getCell(totalCol);
+    grandCell.fill = headerFill;
+    grandCell.border = thinBorder;
+    grandCell.font = { name: 'Calibri', bold: true, size: 10 };
+    grandCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    if (rowIdx > 3) {
+      const TL = colLetter(totalCol);
+      grandCell.value = { formula: `SUM(${TL}3:${TL}${rowIdx - 1})` };
+    }
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="UNIT-1-LINE-PLAN.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 export default router;

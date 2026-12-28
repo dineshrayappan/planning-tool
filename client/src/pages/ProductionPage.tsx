@@ -34,11 +34,14 @@ import {
   CloseOutlined,
   TableOutlined,
   PrinterOutlined,
+  FileExcelOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { ExcelSheetPage } from './ExcelSheetPage';
+import { LinePlanSheetView } from '../components/LinePlanSheetView';
 
 const DARK_STYLE_PALETTE = [
   '#1E3A8A', // Deep Navy Blue
@@ -109,13 +112,14 @@ export const ProductionPage: React.FC = () => {
 
   // Quick View (Production Mirror Drawer) state
   const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [quickViewMode, setQuickViewMode] = useState<'lineplan' | 'excel' | 'summary'>('lineplan');
   const [quickViewFilter, setQuickViewFilter] = useState<'all' | 'active' | 'risk' | 'idle'>('all');
   const [quickViewSearch, setQuickViewSearch] = useState('');
 
   // Live Factovize IoT insights for Actual Output Today & Live Eff% inside Quick View
   const { data: iotInsights } = useQuery({
     queryKey: ['iot-insights-production'],
-    enabled: quickViewOpen,
+    enabled: quickViewOpen && quickViewMode === 'summary',
     refetchInterval: 5 * 60 * 1000,
     queryFn: async () => (await api.get('/iot/insights')).data,
   });
@@ -207,15 +211,32 @@ export const ProductionPage: React.FC = () => {
     });
   }, [scheduledBarsRaw, whatIfMode, simExtraOps, simOvertimeHrs, holidaySet]);
 
-  // Dynamic 32-day timeline anchored to earliest active sewing start date (or 2026-12-21)
+  const defaultExcelMonth = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const b of scheduledBars) {
+      const m1 = b.startDate?.slice(0, 7);
+      const m2 = b.endDate?.slice(0, 7);
+      if (m1) counts[m1] = (counts[m1] || 0) + 1;
+      if (m2 && m2 !== m1) counts[m2] = (counts[m2] || 0) + 1;
+    }
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
+    return best || '2027-01';
+  }, [scheduledBars]);
+
+  // Dynamic timeline spanning from earliest active sewing start to cover full end dates (32–65 days)
   const dates = useMemo(() => {
     const allStarts = scheduledBars.map((b) => b.startDate).filter(Boolean).sort();
-    const startIso = allStarts[0] && allStarts[0] < '2026-12-24' ? allStarts[0] : '2026-12-21';
+    const allEnds = scheduledBars.map((b) => b.endDate).filter(Boolean).sort();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startIso = allStarts[0] || todayIso;
+    const latestEnd = allEnds[allEnds.length - 1] || startIso;
     const start = new Date(`${startIso}T00:00:00Z`);
+    const diffDays = Math.ceil((new Date(`${latestEnd}T00:00:00Z`).getTime() - start.getTime()) / 86400000) + 5;
+    const totalCols = Math.min(65, Math.max(32, diffDays));
     const arr: Array<{ iso: string; dow: string; day: string; mon: string; isOff: boolean }> = [];
     const dowNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
     const monNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < totalCols; i++) {
       const dt = new Date(start.getTime());
       dt.setUTCDate(start.getUTCDate() + i);
       const iso = dt.toISOString().slice(0, 10);
@@ -235,6 +256,7 @@ export const ProductionPage: React.FC = () => {
     onSuccess: (_res, vars) => {
       message.success(vars.unschedule ? 'Moved back to Upcoming Styles Dock' : 'Production schedule updated!');
       queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['plans'] });
       setEditingBar(null);
@@ -249,6 +271,7 @@ export const ProductionPage: React.FC = () => {
     onSuccess: () => {
       message.success('Order split successfully — both lines now run in parallel!');
       queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       setEditingBar(null);
     },
@@ -270,8 +293,8 @@ export const ProductionPage: React.FC = () => {
     if (!skipDepCheck && order.cuttingStartDate && startIso <= order.cuttingStartDate) {
       const earliestSew = addWorkingDays(order.cuttingStartDate, 2);
       setDepWarn({
-        title: 'Cutting Dependency Warning',
-        message: `Cutting for ${order.styleNo} starts on ${order.cuttingStartDate}. Sewing should start at least 1 working day after cutting starts (earliest: ${earliestSew}).`,
+        title: 'Cutting Dependency Warning / வெட்டுதல் (Cutting) எச்சரிக்கை',
+        message: `Cutting for ${order.styleNo} starts on ${order.cuttingStartDate}. Sewing should start at least 1 working day after cutting starts (earliest: ${earliestSew}).\n\nதமிழில்: ${order.styleNo} ஸ்டைலுக்கான Cutting (வெட்டுதல்) ${order.cuttingStartDate} அன்று தொடங்குகிறது. அதன்பின் குறைந்தது 1 வேலை நாள் கழித்து ${earliestSew} அன்று Sewing தொடங்க வேண்டும்.`,
         suggestedDate: earliestSew,
         order,
         targetLine,
@@ -289,8 +312,8 @@ export const ProductionPage: React.FC = () => {
       );
       if (missing.length > 0 && missing.length < order.requiredMachineTypes.length) {
         setDepWarn({
-          title: `Machine Check — ${targetLine.lineCode}`,
-          message: `${targetLine.name} may be missing required machine type(s): ${missing.join(', ')}. You can continue anyway or move to another line.`,
+          title: `Machine Check / இயந்திரம் சரிபார்ப்பு — ${targetLine.lineCode}`,
+          message: `${targetLine.name} may be missing required machine type(s): ${missing.join(', ')}. You can continue anyway or move to another line.\n\nதமிழில்: ${targetLine.name} லைனில் தேவையான இயந்திரம் (${missing.join(', ')}) இல்லாமல் இருக்கலாம். விரும்பினால் தொடரலாம் அல்லது வேறு லைனுக்கு மாற்றலாம்.`,
           order,
           targetLine,
           startIso,
@@ -633,6 +656,34 @@ export const ProductionPage: React.FC = () => {
         )}
       </Card>
 
+      {/* Late Start / Not Started Alerts Banner */}
+      {scheduledBars.some((b) => (b.lateStartDays || 0) > 0) && (
+        <Card
+          className="stat-card"
+          size="small"
+          style={{ borderColor: '#FECDD3', background: '#FFF1F2' }}
+          title={
+            <Space>
+              <WarningOutlined style={{ color: '#E11D48' }} />
+              <span style={{ color: '#9F1239' }}>
+                Late Start / Not Started Alerts ({scheduledBars.filter((b) => (b.lateStartDays || 0) > 0).length})
+              </span>
+            </Space>
+          }
+        >
+          <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {scheduledBars
+              .filter((b) => (b.lateStartDays || 0) > 0)
+              .map((b) => (
+                <Tag key={`late-${b.barKey}`} color={b.lateStartStatus === 'not-started' ? 'error' : 'warning'} style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
+                  <strong>{b.lateStartStatus === 'not-started' ? 'NOT STARTED:' : 'STARTED LATE:'}</strong>{' '}
+                  {b.styleNo} ({b.internalOrderNo}) on {b.sewingLineName || 'Line'} — Planned {b.originalStartDate}, shifted <strong>+{b.lateStartDays} working day(s)</strong> (New End: <strong>{b.endDate}</strong>).
+                </Tag>
+              ))}
+          </Space>
+        </Card>
+      )}
+
       {/* Main Section: Production Gantt Schedule — Sewing */}
       <Card className="stat-card" bodyStyle={{ padding: 0, overflowX: 'auto' }}>
         <div
@@ -730,10 +781,32 @@ export const ProductionPage: React.FC = () => {
           <tbody>
             {lines.map((line) => {
               const capVal = lineCaps[line._id] ?? line.dailyCapacity ?? 720;
-              const lineBars = scheduledBars.filter((b) => b.sewingLineId === line._id);
+              const lineBarsRaw = scheduledBars
+                .filter((b) => b.sewingLineId === line._id)
+                .sort(
+                  (a, b) =>
+                    String(a.startDate).localeCompare(String(b.startDate)) ||
+                    String(a.internalOrderNo).localeCompare(String(b.internalOrderNo))
+                );
+
+              // Auto Stacked Sub-Lanes: if 2+ styles overlap on the same line & day (e.g. changeover),
+              // stack them vertically in clean sub-lanes so ZERO bars ever overlap or hide!
+              const laneEndDates: string[] = [];
+              const lineBars = lineBarsRaw.map((bar) => {
+                let laneIdx = laneEndDates.findIndex((endIso) => bar.startDate > endIso);
+                if (laneIdx === -1) {
+                  laneIdx = laneEndDates.length;
+                  laneEndDates.push(bar.endDate);
+                } else {
+                  laneEndDates[laneIdx] = bar.endDate;
+                }
+                return { ...bar, __laneIdx: laneIdx };
+              });
+              const laneCount = Math.max(1, laneEndDates.length);
+              const rowHeight = Math.max(66, laneCount * 52 + 14);
 
               return (
-                <tr key={line._id} style={{ borderBottom: '1px solid #EDF2F7', height: 66 }}>
+                <tr key={line._id} style={{ borderBottom: '1px solid #EDF2F7', height: rowHeight }}>
                   <td
                     style={{
                       position: 'sticky',
@@ -805,7 +878,7 @@ export const ProductionPage: React.FC = () => {
                             : '#FFFFFF',
                         }}
                       >
-                        {barStartingHere.map((bar) => {
+                        {barStartingHere.map((bar: any) => {
                           const startIdx = dates.findIndex((x) => x.iso === bar.startDate);
                           const endIdx = dates.findIndex((x) => x.iso === bar.endDate);
                           const spanCols = Math.max(
@@ -819,6 +892,7 @@ export const ProductionPage: React.FC = () => {
                               : bar.status === 'tight'
                               ? '2px solid #F59E0B'
                               : '1px solid rgba(255,255,255,0.22)';
+                          const barTop = laneCount === 1 ? 10 : 7 + (bar.__laneIdx || 0) * 52;
 
                           return (
                             <div
@@ -833,13 +907,13 @@ export const ProductionPage: React.FC = () => {
                                 setSplitTargetLineId('');
                                 setSplitStartDate(bar.startDate);
                               }}
-                              title={`${bar.styleNo} (${bar.internalOrderNo}) — ${bar.totalQuantity} pcs · ${bar.startDate} → ${bar.endDate}${bar.extendedDays > 0 ? ` (Extended +${bar.extendedDays}d due to ${bar.shortfallQty} pcs shortfall)` : ''}`}
+                              title={`${bar.styleNo} (${bar.internalOrderNo}) — ${bar.totalQuantity} pcs · ${bar.startDate} → ${bar.endDate}${bar.lateStartDays > 0 ? ` (${bar.lateStartStatus === 'not-started' ? 'Not Started' : 'Started Late'} from ${bar.originalStartDate}: shifted +${bar.lateStartDays}d)` : ''}${bar.extendedDays > 0 ? ` (Extended +${bar.extendedDays}d due to ${bar.shortfallQty} pcs net shortfall)` : ''}${bar.pushedDays > 0 ? ` (Auto-shifted +${bar.pushedDays}d because ${bar.pushedByStyle} overran)` : ''}`}
                               style={{
                                 position: 'absolute',
-                                top: 10,
+                                top: barTop,
                                 left: 2,
                                 width: spanCols * 46 - 4,
-                                height: 46,
+                                height: laneCount === 1 ? 46 : 44,
                                 borderRadius: 8,
                                 background: bg,
                                 border: statusBorder,
@@ -859,6 +933,16 @@ export const ProductionPage: React.FC = () => {
                                   {bar.splitLabel ? `[${bar.splitLabel}] ` : ''}{bar.styleNo}
                                 </span>
                                 <Space size={3}>
+                                  {bar.lateStartDays > 0 && (
+                                    <span style={{ fontSize: 9, fontWeight: 700, background: '#E11D48', color: '#FFFFFF', padding: '0 4px', borderRadius: 4 }}>
+                                      Late +{bar.lateStartDays}d
+                                    </span>
+                                  )}
+                                  {bar.pushedDays > 0 && (
+                                    <span style={{ fontSize: 9, fontWeight: 700, background: 'rgba(245,158,11,0.85)', color: '#0F172A', padding: '0 4px', borderRadius: 4 }}>
+                                      +{bar.pushedDays}d push
+                                    </span>
+                                  )}
                                   {bar.extendedDays > 0 && (
                                     <span style={{ fontSize: 9, fontWeight: 700, background: 'rgba(15,23,42,0.35)', padding: '0 4px', borderRadius: 4 }}>
                                       +{bar.extendedDays}d ext
@@ -1086,7 +1170,11 @@ export const ProductionPage: React.FC = () => {
           )
         }
       >
-        {depWarn && <Typography.Text>{depWarn.message}</Typography.Text>}
+        {depWarn && (
+          <Typography.Text style={{ whiteSpace: 'pre-line', display: 'block', lineHeight: 1.6 }}>
+            {depWarn.message}
+          </Typography.Text>
+        )}
       </Modal>
 
       {/* Line Overlap Warning Modal */}
@@ -1094,7 +1182,7 @@ export const ProductionPage: React.FC = () => {
         title={
           <Space>
             <WarningOutlined style={{ color: '#D97706' }} />
-            <span>Line Overlap Detected — {overlapWarn?.targetLine?.lineCode}</span>
+            <span>Line Overlap Detected / லைன் மோதல் — {overlapWarn?.targetLine?.lineCode}</span>
           </Space>
         }
         open={Boolean(overlapWarn)}
@@ -1102,7 +1190,7 @@ export const ProductionPage: React.FC = () => {
         footer={
           overlapWarn && (
             <Space>
-              <Button onClick={() => setOverlapWarn(null)}>Cancel</Button>
+              <Button onClick={() => setOverlapWarn(null)}>Cancel / ரத்து</Button>
               <Button
                 type="primary"
                 onClick={() => {
@@ -1111,7 +1199,7 @@ export const ProductionPage: React.FC = () => {
                   tryPlaceOrder(w.order, w.targetLine, w.nextFreeDate, w.cap, true);
                 }}
               >
-                Auto-Shift to Next Free Slot ({overlapWarn.nextFreeDate})
+                Auto-Shift / தானாக மாற்று ({overlapWarn.nextFreeDate})
               </Button>
             </Space>
           )
@@ -1125,9 +1213,18 @@ export const ProductionPage: React.FC = () => {
               <strong>{overlapWarn.clashingBar.styleNo}</strong> ({overlapWarn.clashingBar.startDate} →{' '}
               {overlapWarn.clashingBar.endDate}) on <strong>{overlapWarn.targetLine.name}</strong>.
             </Typography.Text>
+            <Typography.Text style={{ fontSize: 12.5, color: '#334155' }}>
+              <strong>தமிழில்:</strong> {overlapWarn.targetLine.name} லைனில் ஏற்கனவே{' '}
+              <strong>{overlapWarn.clashingBar.styleNo}</strong> ({overlapWarn.clashingBar.startDate} →{' '}
+              {overlapWarn.clashingBar.endDate}) ஓடுகிறது. அதனால் <strong>{overlapWarn.order.styleNo}</strong>{' '}
+              ஸ்டைலை <strong>{overlapWarn.attemptedStart}</strong> அன்று வைக்க முடியாது.
+            </Typography.Text>
             <div style={{ fontSize: 12, color: '#475569', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '8px 12px' }}>
               Click <strong>Auto-Shift</strong> to place it right after the existing style ends on{' '}
               <strong>{overlapWarn.nextFreeDate}</strong> (delivery feasibility will be checked automatically).
+              <br />
+              <strong>தானாக மாற்று</strong> அழுத்தினால் <strong>{overlapWarn.nextFreeDate}</strong> அன்று
+              வைக்கப்பட்டு Delivery Date சரிபார்க்கப்படும்.
             </div>
           </Space>
         )}
@@ -1286,25 +1383,64 @@ export const ProductionPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Option A: Full-Width Production Quick View Mirror Drawer */}
+      {/* Option A: Full-Width Production Quick View Drawer (Exact UNIT - 1 Line Plan Sheet + Monthly 1–31 + Line Summary) */}
       <Drawer
         title={
           <Space wrap>
-            <TableOutlined style={{ color: '#2563EB' }} />
-            <span>Production Quick View — Live Table Mirror</span>
+            {quickViewMode === 'summary' ? (
+              <TableOutlined style={{ color: '#2563EB' }} />
+            ) : (
+              <FileExcelOutlined style={{ color: '#217346' }} />
+            )}
+            <span>
+              {quickViewMode === 'lineplan'
+                ? 'Production Quick View — UNIT - 1 (LINE PLAN)'
+                : quickViewMode === 'excel'
+                ? 'Production Quick View — Monthly Excel Ledger'
+                : 'Production Quick View — Live Table Mirror'}
+            </span>
             {whatIfMode && <Tag color="purple">SIMULATED VIEW</Tag>}
           </Space>
         }
         open={quickViewOpen}
         onClose={() => setQuickViewOpen(false)}
-        width="92%"
+        width="96%"
+        destroyOnClose
         extra={
-          <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
-            Print
-          </Button>
+          <Space wrap>
+            <Segmented
+              value={quickViewMode}
+              onChange={(v) => setQuickViewMode(v as 'lineplan' | 'excel' | 'summary')}
+              options={[
+                { value: 'lineplan', label: 'Line Plan Sheet', icon: <FileExcelOutlined /> },
+                { value: 'excel', label: 'Monthly 1–31', icon: <FileExcelOutlined /> },
+                { value: 'summary', label: 'Line Summary', icon: <TableOutlined /> },
+              ]}
+            />
+            {quickViewMode === 'summary' && (
+              <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+                Print
+              </Button>
+            )}
+          </Space>
         }
       >
-        {(() => {
+        {quickViewMode === 'lineplan' ? (
+          <LinePlanSheetView
+            linesOverride={lines}
+            scheduledBarsOverride={scheduledBars}
+            holidaysOverride={holidays}
+            embedded
+            onCellClick={(bar) => {
+              setEditingBar({ ...bar });
+              setSplitKeepQty(Math.max(1, Math.floor((bar.totalQuantity || 1) / 2)));
+              setSplitTargetLineId('');
+              setSplitStartDate(bar.startDate);
+            }}
+          />
+        ) : quickViewMode === 'excel' ? (
+          <ExcelSheetPage embedded defaultMonth={defaultExcelMonth} />
+        ) : (() => {
           const iotByLineNum = new Map<string, any>();
           for (const li of iotInsights?.lineInsights || []) {
             iotByLineNum.set(String(li.line).trim(), li);

@@ -17,6 +17,7 @@ import {
   CheckSquareOutlined,
   SolutionOutlined,
   ScheduleOutlined,
+  FileExcelOutlined,
 } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -41,6 +42,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     { key: '/planning-management', icon: <SolutionOutlined />, label: 'Planning Mgmt' },
     { key: '/production', icon: <ScheduleOutlined />, label: 'Production' },
     { key: '/cutting-board', icon: <ScissorOutlined />, label: 'Cutting Board' },
+    { key: '/excel-sheet', icon: <FileExcelOutlined />, label: 'Excel Sheet' },
     { key: '/masters', icon: <DatabaseOutlined />, label: 'Masters' },
     { key: '/readiness', icon: <SafetyCertificateOutlined />, label: '4M Check' },
     { key: '/cutting', icon: <ScissorOutlined />, label: 'Cutting' },

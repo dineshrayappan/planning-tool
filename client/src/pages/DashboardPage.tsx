@@ -92,7 +92,9 @@ export const DashboardPage: React.FC = () => {
         </Space>
       </div>
 
-      {(iotInsights?.stoppageAlerts?.length > 0 || iotInsights?.speedDropAlerts?.length > 0) && (
+      {(iotInsights?.stoppageAlerts?.length > 0 ||
+        iotInsights?.speedDropAlerts?.length > 0 ||
+        iotInsights?.lateStartAlerts?.length > 0) && (
         <Card
           className="stat-card"
           size="small"
@@ -101,7 +103,7 @@ export const DashboardPage: React.FC = () => {
             <Space>
               <WarningOutlined style={{ color: '#E11D48' }} />
               <span style={{ color: '#9F1239' }}>
-                Live Floor IoT Alerts ({(iotInsights.stoppageAlerts?.length || 0) + (iotInsights.speedDropAlerts?.length || 0)})
+                Live Floor IoT Alerts ({(iotInsights.stoppageAlerts?.length || 0) + (iotInsights.speedDropAlerts?.length || 0) + (iotInsights.lateStartAlerts?.length || 0)})
               </span>
             </Space>
           }
@@ -112,6 +114,11 @@ export const DashboardPage: React.FC = () => {
           }
         >
           <Space direction="vertical" size={6} style={{ width: '100%' }}>
+            {(iotInsights.lateStartAlerts || []).map((a: any, i: number) => (
+              <Tag key={`d-late-${i}`} color="error" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
+                <strong>{a.type === 'not_started' ? 'NOT STARTED:' : 'LATE START:'}</strong> {a.message}
+              </Tag>
+            ))}
             {(iotInsights.stoppageAlerts || []).map((a: any, i: number) => (
               <Tag key={`d-stop-${i}`} color="error" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
                 <strong>STOPPAGE:</strong> {a.message}

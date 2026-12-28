@@ -12,6 +12,12 @@ import {
   Spin,
   message,
   Popconfirm,
+  Drawer,
+  Table,
+  Row,
+  Col,
+  Statistic,
+  Segmented,
 } from 'antd';
 import {
   SearchOutlined,
@@ -19,6 +25,8 @@ import {
   DeleteOutlined,
   SaveOutlined,
   ScissorOutlined,
+  TableOutlined,
+  PrinterOutlined,
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
@@ -46,6 +54,9 @@ export const CuttingBoardPage: React.FC = () => {
   const [dragOrder, setDragOrder] = useState<any | null>(null);
   const [editingBar, setEditingBar] = useState<any | null>(null);
   const [tableRates, setTableRates] = useState<Record<string, number>>({});
+  const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [quickViewFilter, setQuickViewFilter] = useState<'all' | 'active' | 'risk' | 'idle'>('all');
+  const [quickViewSearch, setQuickViewSearch] = useState('');
 
   const { data, isLoading } = useQuery({
     queryKey: ['cutting-board', selectedFactoryId],
@@ -170,14 +181,19 @@ export const CuttingBoardPage: React.FC = () => {
               </div>
             </div>
           </Space>
-          <Input
-            allowClear
-            prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-            placeholder="Filter style, order, buyer..."
-            value={dockSearch}
-            onChange={(e) => setDockSearch(e.target.value)}
-            style={{ width: 220 }}
-          />
+          <Space wrap>
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+              placeholder="Filter style, order, buyer..."
+              value={dockSearch}
+              onChange={(e) => setDockSearch(e.target.value)}
+              style={{ width: 220 }}
+            />
+            <Button type="primary" ghost icon={<TableOutlined />} onClick={() => setQuickViewOpen(true)}>
+              Quick View
+            </Button>
+          </Space>
         </div>
 
         {filteredDock.length === 0 ? (
@@ -502,6 +518,254 @@ export const CuttingBoardPage: React.FC = () => {
           </Space>
         )}
       </Modal>
+
+      {/* Full-Width Cutting Board Quick View (Live Table Mirror Drawer) */}
+      <Drawer
+        title={
+          <Space>
+            <TableOutlined style={{ color: '#2563EB' }} />
+            <span>Cutting Board Quick View — Live Table Mirror</span>
+          </Space>
+        }
+        open={quickViewOpen}
+        onClose={() => setQuickViewOpen(false)}
+        width="92%"
+        extra={
+          <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+            Print
+          </Button>
+        }
+      >
+        {(() => {
+          const tableSummaries = tables.map((t: any) => {
+            const bars = scheduledBars
+              .filter((b) => String(b.cuttingTableId) === String(t._id))
+              .sort((a, b) => a.startDate.localeCompare(b.startDate));
+            const totalQty = bars.reduce((s, b) => s + (Number(b.totalQuantity) || 0), 0);
+            const totalDays = bars.reduce((s, b) => s + (Number(b.durationDays) || 0), 0);
+            const startDate = bars[0]?.startDate || null;
+            const endDate =
+              bars.length > 0 ? [...bars].sort((a, b) => b.endDate.localeCompare(a.endDate))[0].endDate : null;
+            const rate = tableRates[t._id] ?? t.capacityPcsPerDay ?? 1000;
+            const hasStarvation = bars.some((b) => b.status === 'starvation');
+            const hasTight = bars.some((b) => b.status === 'tight');
+            const status =
+              bars.length === 0 ? 'idle' : hasStarvation ? 'starvation' : hasTight ? 'tight' : 'safe';
+
+            return {
+              key: t._id,
+              resourceId: t.resourceId,
+              name: t.name,
+              stylesCount: bars.length,
+              startDate,
+              endDate,
+              totalDays,
+              totalQty,
+              rate,
+              status,
+              styles: bars,
+            };
+          });
+
+          const q = quickViewSearch.trim().toLowerCase();
+          const filteredRows = tableSummaries.filter((ts) => {
+            if (quickViewFilter === 'active' && ts.stylesCount === 0) return false;
+            if (quickViewFilter === 'risk' && ts.status !== 'starvation' && ts.status !== 'tight') return false;
+            if (quickViewFilter === 'idle' && ts.stylesCount > 0) return false;
+            if (!q) return true;
+            const hay = [
+              ts.name,
+              ts.resourceId,
+              ...ts.styles.map((s: any) => `${s.styleNo} ${s.internalOrderNo}`),
+            ]
+              .join(' ')
+              .toLowerCase();
+            return hay.includes(q);
+          });
+
+          const activeTables = tableSummaries.filter((t) => t.stylesCount > 0).length;
+          const totalStyles = tableSummaries.reduce((s, t) => s + t.stylesCount, 0);
+          const totalQtyAll = tableSummaries.reduce((s, t) => s + t.totalQty, 0);
+          const safeCount = scheduledBars.filter((b) => b.status === 'safe').length;
+          const tightCount = scheduledBars.filter((b) => b.status === 'tight').length;
+          const starvationCount = scheduledBars.filter((b) => b.status === 'starvation').length;
+
+          return (
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
+              <Row gutter={[12, 12]}>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Active Tables" value={activeTables} suffix={`/ ${tables.length}`} valueStyle={{ fontSize: 18 }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Styles Planned" value={totalStyles} valueStyle={{ fontSize: 18, color: '#1E3A8A' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F8FAFC' }}>
+                    <Statistic title="Total Cut Qty" value={totalQtyAll} valueStyle={{ fontSize: 18 }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#F0FDF4', borderColor: '#BBF7D0' }}>
+                    <Statistic title="JIT Safe" value={safeCount} valueStyle={{ fontSize: 18, color: '#15803D' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: '#FFFBEB', borderColor: '#FDE68A' }}>
+                    <Statistic title="Tight / Past" value={tightCount} valueStyle={{ fontSize: 18, color: '#D97706' }} />
+                  </Card>
+                </Col>
+                <Col xs={12} md={4}>
+                  <Card size="small" style={{ background: starvationCount > 0 ? '#FFF1F2' : '#F8FAFC' }}>
+                    <Statistic title="Starvation Risk" value={starvationCount} valueStyle={{ fontSize: 18, color: starvationCount > 0 ? '#E11D48' : '#0F172A' }} />
+                  </Card>
+                </Col>
+              </Row>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+                  placeholder="Search table, style no, or order no..."
+                  value={quickViewSearch}
+                  onChange={(e) => setQuickViewSearch(e.target.value)}
+                  style={{ width: 280 }}
+                />
+                <Segmented
+                  value={quickViewFilter}
+                  onChange={(v) => setQuickViewFilter(v as any)}
+                  options={[
+                    { value: 'all', label: `All (${tableSummaries.length})` },
+                    { value: 'active', label: `Running (${activeTables})` },
+                    { value: 'risk', label: `At Risk (${tableSummaries.filter((t) => t.status === 'starvation' || t.status === 'tight').length})` },
+                    { value: 'idle', label: `Free (${tableSummaries.length - activeTables})` },
+                  ]}
+                />
+              </div>
+
+              <Table
+                size="small"
+                bordered
+                pagination={{ pageSize: 20 }}
+                dataSource={filteredRows}
+                scroll={{ x: 960 }}
+                expandable={{
+                  rowExpandable: (record) => record.styles.length > 0,
+                  expandedRowRender: (record) => (
+                    <Table
+                      size="small"
+                      pagination={false}
+                      rowKey={(s: any) => s.orderId}
+                      dataSource={record.styles}
+                      columns={[
+                        {
+                          title: 'Style No',
+                          render: (_: any, s: any) => (
+                            <Space size={6}>
+                              <span
+                                style={{
+                                  width: 10,
+                                  height: 10,
+                                  borderRadius: 3,
+                                  background: getStyleDarkColor(s.styleNo || s.internalOrderNo),
+                                  display: 'inline-block',
+                                }}
+                              />
+                              <strong>{s.styleNo}</strong>
+                            </Space>
+                          ),
+                        },
+                        { title: 'Order No', dataIndex: 'internalOrderNo' },
+                        { title: 'Cut Start → End', render: (_: any, s: any) => `${s.startDate} → ${s.endDate}` },
+                        { title: 'Days', dataIndex: 'durationDays', render: (v: number) => `${v}d` },
+                        { title: 'Order Qty', dataIndex: 'totalQuantity', render: (v: number) => v.toLocaleString() },
+                        { title: 'Rate / Day', dataIndex: 'dailyRate', render: (v: number) => `${v}/day` },
+                        { title: 'Sewing Starts', dataIndex: 'sewingStartDate', render: (v: string | null) => v || '—' },
+                        {
+                          title: 'Buffer vs Sewing',
+                          dataIndex: 'bufferVsSewing',
+                          render: (v: number | null) =>
+                            v !== null ? (
+                              <Tag color={v < 0 ? 'error' : v <= 1 ? 'warning' : 'success'}>
+                                {v >= 0 ? `+${v}d` : `${v}d`}
+                              </Tag>
+                            ) : '—',
+                        },
+                      ]}
+                    />
+                  ),
+                }}
+                columns={[
+                  {
+                    title: 'Cutting Table',
+                    width: 210,
+                    render: (_: any, r: any) => (
+                      <Space size={8}>
+                        <span style={{ background: '#0F172A', color: '#FFFFFF', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 6 }}>
+                          {r.resourceId}
+                        </span>
+                        <strong>{r.name}</strong>
+                      </Space>
+                    ),
+                  },
+                  {
+                    title: 'Styles Planned',
+                    dataIndex: 'stylesCount',
+                    width: 120,
+                    align: 'center' as const,
+                    render: (v: number) => (v > 0 ? <Tag color="blue">{v} style{v > 1 ? 's' : ''}</Tag> : <Tag>Free</Tag>),
+                  },
+                  {
+                    title: 'Date Range (Start → End)',
+                    width: 210,
+                    render: (_: any, r: any) => (r.startDate ? `${r.startDate} → ${r.endDate}` : '—'),
+                  },
+                  {
+                    title: 'Total Days',
+                    dataIndex: 'totalDays',
+                    width: 95,
+                    align: 'center' as const,
+                    render: (v: number) => (v > 0 ? <strong>{v}d</strong> : '—'),
+                  },
+                  {
+                    title: 'Total Cut Qty',
+                    dataIndex: 'totalQty',
+                    width: 130,
+                    align: 'right' as const,
+                    render: (v: number) => (v > 0 ? <strong>{v.toLocaleString()}</strong> : '0'),
+                  },
+                  {
+                    title: 'Rate / Day',
+                    dataIndex: 'rate',
+                    width: 105,
+                    align: 'right' as const,
+                    render: (v: number) => `${v}/day`,
+                  },
+                  {
+                    title: 'Status',
+                    dataIndex: 'status',
+                    width: 130,
+                    align: 'center' as const,
+                    render: (s: string) =>
+                      s === 'starvation' ? (
+                        <Tag color="error">Starvation Risk</Tag>
+                      ) : s === 'tight' ? (
+                        <Tag color="warning">Tight / Past</Tag>
+                      ) : s === 'safe' ? (
+                        <Tag color="success">JIT Safe</Tag>
+                      ) : (
+                        <Tag>Idle</Tag>
+                      ),
+                  },
+                ]}
+              />
+            </Space>
+          );
+        })()}
+      </Drawer>
     </Space>
   );
 };

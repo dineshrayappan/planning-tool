@@ -93,6 +93,8 @@ export const OrdersPage: React.FC = () => {
       message.success(editingOrder ? 'Order details updated' : 'Order created');
       queryClient.invalidateQueries({ queryKey: ['orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
       setCreateOpen(false);
       setEditingOrder(null);
       form.resetFields();

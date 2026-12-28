@@ -18,6 +18,7 @@ import { ReportsPage } from './pages/ReportsPage';
 import { PlanningManagementPage } from './pages/PlanningManagementPage';
 import { ProductionPage } from './pages/ProductionPage';
 import { CuttingBoardPage } from './pages/CuttingBoardPage';
+import { ExcelSheetPage } from './pages/ExcelSheetPage';
 
 const Protected: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token } = useAuth();
@@ -34,6 +35,7 @@ export default function App() {
       <Route path="/planning-management" element={<Protected><PlanningManagementPage /></Protected>} />
       <Route path="/production" element={<Protected><ProductionPage /></Protected>} />
       <Route path="/cutting-board" element={<Protected><CuttingBoardPage /></Protected>} />
+      <Route path="/excel-sheet" element={<Protected><ExcelSheetPage /></Protected>} />
       <Route path="/masters" element={<Protected><MastersPage /></Protected>} />
       <Route path="/readiness" element={<Protected><ReadinessPage /></Protected>} />
       <Route path="/cutting" element={<Protected><CuttingPage /></Protected>} />
