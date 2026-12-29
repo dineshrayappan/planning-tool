@@ -6,6 +6,7 @@ import { NotificationAck } from '../models/NotificationAck';
 import { DevicePushToken } from '../models/DevicePushToken';
 import { AuditLog } from '../models/AuditLog';
 import { buildNotificationsAndDigest, ensureNotificationRules } from '../services/notificationEngine';
+import { getServiceAccountInfo, sendFcmToTokens } from '../services/fcmSender';
 
 const router = Router();
 
@@ -174,13 +175,112 @@ router.get('/push-preview', requireAuth, async (req, res) => {
       tenantId: getTenantId(req),
       active: true,
     });
+    const saInfo = getServiceAccountInfo();
     res.json({
-      fcmConfigured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || process.env.FCM_SERVER_KEY),
+      fcmConfigured: saInfo.configured,
+      fcmProjectId: saInfo.projectId,
       registeredDevices: registeredTokens,
       queuedPushAlerts: data.pushQueuePreview,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Could not build push preview' });
+  }
+});
+
+// Send a push notification to registered Android/Web devices via FCM HTTP v1
+const sendPushSchema = z.object({
+  alertKey: z.string().max(200).optional(),
+  title: z.string().min(1).max(160).optional(),
+  body: z.string().min(1).max(500).optional(),
+  severity: z.enum(['critical', 'warning', 'info']).optional(),
+  userIdOnly: z.boolean().optional(),
+});
+
+router.post(
+  '/send-push',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager'),
+  async (req, res) => {
+    try {
+      const parsed = sendPushSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid push request payload' });
+        return;
+      }
+
+      const tenantId = getTenantId(req);
+      const tokenFilter: Record<string, any> = { tenantId, active: true };
+      if (parsed.data.userIdOnly && req.user?.userId) {
+        tokenFilter.userId = String(req.user.userId);
+      }
+
+      const docs = await DevicePushToken.find(tokenFilter).select('token').lean();
+      const tokens = docs.map((d: any) => String(d.token));
+
+      let title = parsed.data.title;
+      let body = parsed.data.body;
+      let severity: 'critical' | 'warning' | 'info' = parsed.data.severity || 'critical';
+      let extraData: Record<string, string> = {};
+
+      if (!title || !body) {
+        const digest = await buildNotificationsAndDigest(tenantId, req.user?.userId);
+        const match = parsed.data.alertKey
+          ? digest.alerts.find((a) => a.alertKey === parsed.data.alertKey)
+          : digest.alerts.find((a) => a.channel === 'push' && !a.isRead) || digest.alerts[0];
+
+        if (!match) {
+          res.status(404).json({ error: 'No matching live alert found to send' });
+          return;
+        }
+        title = `[${match.severity.toUpperCase()}] ${match.title}`;
+        body = match.message;
+        severity = match.severity;
+        extraData = {
+          alertKey: match.alertKey,
+          ruleKey: match.ruleKey,
+          severity: match.severity,
+          orderNo: match.orderNo || '',
+          styleNo: match.styleNo || '',
+          route: match.modulePath,
+        };
+      }
+
+      const summary = await sendFcmToTokens(tokens, { title, body, severity, data: extraData });
+      res.status(summary.configured ? 200 : 503).json(summary);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Could not send FCM push notification' });
+    }
+  }
+);
+
+// Quick test notification to caller's registered device(s) (Admin falls back to all active devices)
+router.post('/send-test', requireAuth, async (req, res) => {
+  try {
+    const tenantId = getTenantId(req);
+    let docs = await DevicePushToken.find({
+      tenantId,
+      userId: String(req.user?.userId || ''),
+      active: true,
+    })
+      .select('token')
+      .lean();
+
+    if (docs.length === 0 && req.user?.role === 'Admin') {
+      docs = await DevicePushToken.find({ tenantId, active: true }).select('token').lean();
+    }
+
+    const summary = await sendFcmToTokens(
+      docs.map((d: any) => String(d.token)),
+      {
+        title: 'ESSTEE Alerts — Test Push',
+        body: 'Background push notifications are working on this phone.',
+        severity: 'info',
+        data: { route: '/alerts', type: 'test' },
+      }
+    );
+    res.status(summary.configured ? 200 : 503).json(summary);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Could not send test notification' });
   }
 });
 

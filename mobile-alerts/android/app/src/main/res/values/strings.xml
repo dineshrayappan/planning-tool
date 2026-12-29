@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ESSTEE Alerts</string>
+    <string name="title_activity_main">ESSTEE Alerts</string>
+    <string name="package_name">com.plan.tool</string>
+    <string name="custom_url_scheme">com.plan.tool</string>
+</resources>

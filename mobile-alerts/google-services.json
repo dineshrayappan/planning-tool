@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "675367393095",
+    "project_id": "plan-tool-c8a95",
+    "storage_bucket": "plan-tool-c8a95.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:675367393095:android:023a13069969f5a3be9e62",
+        "android_client_info": {
+          "package_name": "com.plan.tool"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDZfQzL93D-R2pgK2tiOMPyGAJj8rsQzsA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
