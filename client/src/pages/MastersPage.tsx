@@ -38,6 +38,7 @@ import {
   CapacityMaterialSection,
   TnaStagesMasterSection,
 } from '../components/UploadedMastersSections';
+import { PlanningRulesSection } from '../components/PlanningRulesSection';
 
 interface FormFieldDef {
   name: string;
@@ -483,6 +484,11 @@ export const MastersPage: React.FC = () => {
               key: 'tna-master',
               label: 'T&A Stages Master',
               children: <TnaStagesMasterSection />,
+            },
+            {
+              key: 'planning-rules',
+              label: 'Planning Rules',
+              children: <PlanningRulesSection />,
             },
             {
               key: 'factory-setup',

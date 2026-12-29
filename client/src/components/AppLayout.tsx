@@ -30,6 +30,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const navigate = useNavigate();
   const { user, logout, selectedFactoryId, setSelectedFactoryId } = useAuth();
   const [bellOpen, setBellOpen] = useState(false);
+  const [navHovered, setNavHovered] = useState(false);
   const [isMobileScreen, setIsMobileScreen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 768 : false
   );
@@ -65,22 +66,25 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     { key: '/production', icon: <ScheduleOutlined />, label: 'Production' },
     { key: '/cutting-board', icon: <ScissorOutlined />, label: 'Cutting Board' },
     { key: '/masters', icon: <DatabaseOutlined />, label: 'Masters' },
-    { key: '/readiness', icon: <SafetyCertificateOutlined />, label: '4M Check' },
+    { key: '/readiness', icon: <SafetyCertificateOutlined />, label: '3M Check' },
     { key: '/ta-calendar', icon: <CalendarOutlined />, label: 'T&A' },
     { key: '/gantt', icon: <BarChartOutlined />, label: 'Planner Studio' },
     { key: '/actuals', icon: <CheckSquareOutlined />, label: 'Actuals' },
-    { key: '/alerts', icon: <BellOutlined />, label: 'Alerts & Digest' },
+    { key: '/alerts', icon: <BellOutlined />, label: 'Alerts' },
     { key: '/history', icon: <HistoryOutlined />, label: 'History' },
     { key: '/reports', icon: <LineChartOutlined />, label: 'Reports' },
   ];
 
   return (
     <Layout style={{ minHeight: '100vh', background: '#F8FAFC' }}>
-      {/* Clean Minimal Scandinavian Left Sidebar */}
+      {/* Clean Hover-Expand Left Sidebar (closed by default, opens on mouse hover) */}
       <Sider
         width={228}
-        breakpoint="lg"
-        collapsedWidth="64"
+        collapsedWidth={64}
+        collapsed={!navHovered}
+        trigger={null}
+        onMouseEnter={() => setNavHovered(true)}
+        onMouseLeave={() => setNavHovered(false)}
         style={{
           background: '#FFFFFF',
           borderRight: '1px solid #E2E8F0',
@@ -88,6 +92,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           top: 0,
           height: '100vh',
           overflowY: 'auto',
+          overflowX: 'hidden',
+          transition: 'all 0.18s ease',
         }}
       >
         <div
@@ -119,23 +125,25 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           >
             SP
           </div>
-          <div style={{ lineHeight: 1.2, overflow: 'hidden' }}>
-            <Typography.Text
-              strong
-              style={{
-                fontSize: 14,
-                color: '#0F172A',
-                display: 'block',
-                whiteSpace: 'nowrap',
-                letterSpacing: '-0.01em',
-              }}
-            >
-              Smart Planning
-            </Typography.Text>
-            <Typography.Text style={{ fontSize: 12, color: '#64748B', whiteSpace: 'nowrap' }}>
-              Garment PPC Tool
-            </Typography.Text>
-          </div>
+          {navHovered && (
+            <div style={{ lineHeight: 1.2, overflow: 'hidden' }}>
+              <Typography.Text
+                strong
+                style={{
+                  fontSize: 14,
+                  color: '#0F172A',
+                  display: 'block',
+                  whiteSpace: 'nowrap',
+                  letterSpacing: '-0.01em',
+                }}
+              >
+                Smart Planning
+              </Typography.Text>
+              <Typography.Text style={{ fontSize: 12, color: '#64748B', whiteSpace: 'nowrap' }}>
+                Garment PPC Tool
+              </Typography.Text>
+            </div>
+          )}
         </div>
 
         <Menu
@@ -229,7 +237,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
           </Space>
         </Header>
 
-        <Content style={{ padding: '24px 28px 40px', maxWidth: 1480, width: '100%', margin: '0 auto' }}>
+        <Content style={{ padding: '16px 18px 24px', maxWidth: '100%', width: '100%', margin: '0 auto' }}>
           {children}
         </Content>
       </Layout>

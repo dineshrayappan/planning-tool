@@ -120,6 +120,7 @@ export const ProductionPage: React.FC = () => {
 
   // Quick View (Production Mirror Drawer) state
   const [quickViewOpen, setQuickViewOpen] = useState(false);
+  const [lateAlertsOpen, setLateAlertsOpen] = useState(false);
   const [quickViewMode, setQuickViewMode] = useState<'lineplan' | 'excel' | 'summary'>('lineplan');
   const [quickViewFilter, setQuickViewFilter] = useState<'all' | 'active' | 'risk' | 'idle'>('all');
   const [quickViewSearch, setQuickViewSearch] = useState('');
@@ -701,7 +702,7 @@ export const ProductionPage: React.FC = () => {
                       marginBottom: 8,
                     }}
                   >
-                    ⚠ Material Short (4M Hold)
+                    ⚠ Material Short (3M Hold)
                   </div>
                 )}
 
@@ -752,6 +753,16 @@ export const ProductionPage: React.FC = () => {
                 </Button>
               </Space>
             )}
+            {scheduledBars.some((b) => (b.lateStartDays || 0) > 0) && (
+              <Button
+                danger
+                icon={<WarningOutlined />}
+                style={{ background: '#FFF1F2', borderColor: '#FCA5A5', color: '#9F1239', fontWeight: 600 }}
+                onClick={() => setLateAlertsOpen(true)}
+              >
+                Late Alerts ({scheduledBars.filter((b) => (b.lateStartDays || 0) > 0).length})
+              </Button>
+            )}
             <Button
               type="primary"
               ghost
@@ -772,33 +783,66 @@ export const ProductionPage: React.FC = () => {
         )}
       </Card>
 
-      {/* Late Start / Not Started Alerts Banner */}
-      {scheduledBars.some((b) => (b.lateStartDays || 0) > 0) && (
-        <Card
-          className="stat-card"
-          size="small"
-          style={{ borderColor: '#FECDD3', background: '#FFF1F2' }}
-          title={
-            <Space>
-              <WarningOutlined style={{ color: '#E11D48' }} />
-              <span style={{ color: '#9F1239' }}>
-                Late Start / Not Started Alerts ({scheduledBars.filter((b) => (b.lateStartDays || 0) > 0).length})
-              </span>
-            </Space>
-          }
-        >
-          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-            {scheduledBars
-              .filter((b) => (b.lateStartDays || 0) > 0)
-              .map((b) => (
-                <Tag key={`late-${b.barKey}`} color={b.lateStartStatus === 'not-started' ? 'error' : 'warning'} style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
-                  <strong>{b.lateStartStatus === 'not-started' ? 'NOT STARTED:' : 'STARTED LATE:'}</strong>{' '}
-                  {b.styleNo} ({b.internalOrderNo}) on {b.sewingLineName || 'Line'} — Planned {b.originalStartDate}, shifted <strong>+{b.lateStartDays} working day(s)</strong> (New End: <strong>{b.endDate}</strong>).
-                </Tag>
-              ))}
+      {/* Clean Centered Late Start / Not Started Alerts Modal (keeps Gantt front & center!) */}
+      <Modal
+        centered
+        open={lateAlertsOpen}
+        onCancel={() => setLateAlertsOpen(false)}
+        footer={null}
+        width={920}
+        zIndex={1350}
+        title={
+          <Space>
+            <WarningOutlined style={{ color: '#E11D48' }} />
+            <span style={{ color: '#9F1239' }}>
+              Late Start / Not Started Alerts ({scheduledBars.filter((b) => (b.lateStartDays || 0) > 0).length})
+            </span>
           </Space>
-        </Card>
-      )}
+        }
+      >
+        <Table
+          size="small"
+          bordered
+          sticky
+          pagination={false}
+          scroll={{ x: 760, y: 420 }}
+          rowKey={(b: any) => b.barKey || b.orderId}
+          dataSource={scheduledBars
+            .filter((b) => (b.lateStartDays || 0) > 0)
+            .sort((a, b) => (Number(b.lateStartDays) || 0) - (Number(a.lateStartDays) || 0))}
+          columns={[
+            {
+              title: 'Status',
+              width: 120,
+              align: 'center' as const,
+              render: (_: any, b: any) => (
+                <Tag color={b.lateStartStatus === 'not-started' ? 'error' : 'warning'} style={{ margin: 0, fontWeight: 600 }}>
+                  {b.lateStartStatus === 'not-started' ? 'Not Started' : 'Started Late'}
+                </Tag>
+              ),
+            },
+            {
+              title: 'Style / Order',
+              render: (_: any, b: any) => (
+                <div>
+                  <strong>{b.styleNo}</strong>
+                  <div style={{ fontSize: 11, color: '#64748B' }}>{b.internalOrderNo} · {b.buyerName}</div>
+                </div>
+              ),
+            },
+            { title: 'Line', dataIndex: 'sewingLineName', width: 135, render: (v: string) => v || 'Line' },
+            { title: 'Planned Start', dataIndex: 'originalStartDate', width: 115, align: 'center' as const },
+            {
+              title: 'Shifted',
+              dataIndex: 'lateStartDays',
+              width: 100,
+              align: 'center' as const,
+              render: (v: number) => <strong style={{ color: '#991B1B' }}>+{v}d</strong>,
+            },
+            { title: 'New End', dataIndex: 'endDate', width: 110, align: 'center' as const },
+          ]}
+        />
+      </Modal>
 
       {/* Main Section: Production Gantt Schedule — Sewing */}
       <Card className="stat-card" bodyStyle={{ padding: 0, overflowX: 'auto' }}>

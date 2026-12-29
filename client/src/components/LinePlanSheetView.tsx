@@ -1,13 +1,14 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Input, Button, Space, Segmented, Switch, Spin, Empty, Tooltip, message } from 'antd';
+import { Input, Button, Space, Segmented, Switch, Spin, Empty, Tooltip, Upload, message } from 'antd';
 import {
   DownloadOutlined,
+  UploadOutlined,
   PrinterOutlined,
   SearchOutlined,
   SyncOutlined,
   EditOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
 
@@ -389,6 +390,41 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
     }
   };
 
+  const queryClient = useQueryClient();
+  const [importing, setImporting] = useState(false);
+
+  const handleUploadExcel = async (file: File) => {
+    setImporting(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('baseYear', String(effectiveFrom || '').slice(0, 4) || String(new Date().getFullYear()));
+      const res = await api.post('/planning-management/line-plan/import-live', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const { updatedOrders = 0, updatedCells = 0, skippedOrders = [] } = res.data || {};
+      message.success(
+        `Updated ${updatedOrders} order(s) (${updatedCells} cell(s)) from Excel!${
+          skippedOrders.length > 0 ? ` Skipped: ${skippedOrders.slice(0, 3).join(', ')}` : ''
+        }`
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['production-board'] }),
+        queryClient.invalidateQueries({ queryKey: ['excel-ledger'] }),
+        queryClient.invalidateQueries({ queryKey: ['pm-orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['orders'] }),
+        queryClient.invalidateQueries({ queryKey: ['plans'] }),
+        queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+      ]);
+      if (shouldFetch) refetch();
+    } catch (err: any) {
+      message.error(err?.response?.data?.error || 'Could not import Excel sheet');
+    } finally {
+      setImporting(false);
+    }
+    return false;
+  };
+
   const gridBorder = '1px solid #D1D5DB';
   const hdrTopBg = '#E5E7EB';
   const hdrSubBg = '#F3F4F6';
@@ -480,6 +516,16 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
           <Button size="small" icon={<PrinterOutlined />} onClick={() => window.print()}>
             Print
           </Button>
+          <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
+            <Button
+              size="small"
+              icon={<UploadOutlined />}
+              loading={importing}
+              style={{ borderColor: '#2F6F4E', color: '#1E563A', fontWeight: 600 }}
+            >
+              Upload Excel
+            </Button>
+          </Upload>
           <Button
             size="small"
             type="primary"

@@ -9,37 +9,91 @@ import {
   Input,
   Segmented,
   Drawer,
+  Modal,
   Space,
   Table,
   Tag,
-  Divider,
   Button,
   Select,
   Alert,
+  Spin,
   message,
 } from 'antd';
-import {
-  SearchOutlined,
-  CheckOutlined,
-  ExclamationOutlined,
-  ClockCircleOutlined,
-} from '@ant-design/icons';
+import { SearchOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '../api';
+import { api, TableExportPayload } from '../api';
 import { useAuth } from '../context/AuthContext';
-import { StatusBadge } from '../components/StatusBadge';
+import { PageExportButtons } from '../components/PageExportButtons';
+
+type RouteGridKey =
+  | 'direct'
+  | 'single_wap'
+  | 'double_wap'
+  | 'auto_machine'
+  | 'preparation'
+  | 'buyer'
+  | 'season';
+
+const VAP_RX = /wap|vap|print|embroid|appliqu|foil|sequin|sublim/i;
+const AUTO_RX = /auto|automatic|bartack|button|snap|heat\s*seal|laser|programmable/i;
+const PREP_RX = /prep|prepar|fusing|kitting|pre-?sew|collar|cuff/i;
+
+function calcAgeingDays(planned: string, todayIso: string): number {
+  if (!planned || planned >= todayIso) return 0;
+  const t1 = new Date(`${planned}T00:00:00Z`).getTime();
+  const t2 = new Date(`${todayIso}T00:00:00Z`).getTime();
+  return Math.max(0, Math.round((t2 - t1) / 86400000));
+}
+
+function classifyOrderRoutes(row: any): {
+  isDirect: boolean;
+  isSingleWap: boolean;
+  isDoubleWap: boolean;
+  isAutoMachine: boolean;
+  isPreparation: boolean;
+  vapCount: number;
+} {
+  const stages: any[] = Array.isArray(row.stages) ? row.stages : [];
+  const vapCount = stages.filter((s) => VAP_RX.test(String(s.stageName || ''))).length;
+  const hasAutoStage = stages.some((s) => AUTO_RX.test(`${s.stageName || ''} ${s.vendorName || ''}`));
+  const hasPrepStage = stages.some((s) => PREP_RX.test(`${s.stageName || ''} ${s.vendorName || ''}`));
+  return {
+    isDirect: vapCount === 0,
+    isSingleWap: vapCount === 1,
+    isDoubleWap: vapCount >= 2,
+    isAutoMachine: hasAutoStage,
+    isPreparation: hasPrepStage,
+    vapCount,
+  };
+}
 
 export const TACalendarPage: React.FC = () => {
   const { selectedFactoryId } = useAuth();
   const queryClient = useQueryClient();
+
+  const [selectedGrid, setSelectedGrid] = useState<RouteGridKey>('single_wap');
+  const [gridModalOpen, setGridModalOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'delayed' | 'ontrack'>('all');
-  const [selectedDetail, setSelectedDetail] = useState<{ plan: any; stageIndex: number } | null>(null);
+  const [buyerFilter, setBuyerFilter] = useState<string>('');
+  const [seasonFilter, setSeasonFilter] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'delayed' | 'ontime'>('all');
   const [activeCustom, setActiveCustom] = useState<{ order: any; stageIdx: number; draft: any } | null>(null);
 
-  const { data: tnaOrders = [] } = useQuery({
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const { data: tnaOrders = [], isLoading: tnaLoading } = useQuery({
     queryKey: ['tna-tracker'],
     queryFn: async () => (await api.get('/planning-management/tna-tracker')).data,
+  });
+
+  const { data: allPmOrders = [], isLoading: ordersLoading } = useQuery({
+    queryKey: ['tna-pm-orders', selectedFactoryId],
+    queryFn: async () =>
+      (
+        await api.get('/planning-management/orders', {
+          params: { factoryId: selectedFactoryId || undefined },
+        })
+      ).data,
   });
 
   const updateCustomStageMutation = useMutation({
@@ -55,742 +109,737 @@ export const TACalendarPage: React.FC = () => {
       ).data;
     },
     onSuccess: () => {
-      message.success('T&A stage updated dynamically!');
+      message.success('T&A stage updated!');
       queryClient.invalidateQueries({ queryKey: ['tna-tracker'] });
       setActiveCustom(null);
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not update T&A stage'),
   });
 
-  const { data: plans = [], isLoading } = useQuery({
-    queryKey: ['plans', selectedFactoryId],
-    queryFn: async () =>
-      (await api.get('/plans', { params: { factoryId: selectedFactoryId || undefined } })).data,
+  // Merge custom T&A tracked orders + Direct orders (no custom T&A stages: Order -> Cutting -> Sewing)
+  const unifiedOrders = useMemo(() => {
+    const tnaByOrderId = new Map<string, any>();
+    for (const t of tnaOrders as any[]) {
+      tnaByOrderId.set(String(t.orderId), t);
+    }
+
+    const merged: any[] = [];
+    for (const o of allPmOrders as any[]) {
+      const tna = tnaByOrderId.get(String(o._id));
+      const stages: any[] = tna?.stages
+        ? tna.stages
+        : [
+            {
+              stageId: 'direct-order',
+              stageName: 'Order Creation',
+              vendorName: 'Internal',
+              plannedReceiveDate: o.orderDate || todayIso,
+              actualReceiveDate: o.orderDate || todayIso,
+              status: 'Received',
+              delayDays: 0,
+              isOverdue: false,
+            },
+            {
+              stageId: 'direct-cutting',
+              stageName: 'Cutting',
+              vendorName: o.planningProfile?.cuttingTableName || 'Internal Cutting',
+              plannedReceiveDate: o.planningProfile?.cuttingStartDate || '',
+              actualReceiveDate: '',
+              status: o.hasCuttingPlan ? 'Sent' : 'Pending',
+              delayDays: 0,
+              isOverdue: false,
+            },
+            {
+              stageId: 'direct-sewing',
+              stageName: 'Sewing',
+              vendorName: o.planningProfile?.sewingLineName || 'Internal Sewing',
+              plannedReceiveDate: o.planningProfile?.sewingStartDate || o.shipmentDate || '',
+              actualReceiveDate: '',
+              status: o.hasSewingPlan ? 'Sent' : 'Pending',
+              delayDays: 0,
+              isOverdue: false,
+            },
+          ];
+
+      const delayedStages = stages.filter((s) => s.status === 'Not Received' || s.isOverdue);
+      const maxAgeing = delayedStages.reduce((mx, s) => {
+        const d = s.delayDays > 0 ? s.delayDays : calcAgeingDays(s.plannedReceiveDate || '', todayIso);
+        return Math.max(mx, d);
+      }, 0);
+
+      const isDelayed = delayedStages.length > 0;
+      const route = classifyOrderRoutes({ stages });
+
+      merged.push({
+        orderId: String(o._id),
+        internalOrderNo: o.internalOrderNo,
+        buyerName: o.buyerName || 'Unknown',
+        styleNo: o.styleNo || '—',
+        styleName: o.styleDescription || '',
+        season: o.season || 'Not Set',
+        totalQuantity: Number(o.totalQuantity) || 0,
+        shipmentDate: o.shipmentDate || '',
+        hasCustomTna: Boolean(tna),
+        stages,
+        delayedStageCount: delayedStages.length,
+        isDelayed,
+        ageingDays: maxAgeing,
+        ...route,
+      });
+    }
+    return merged;
+  }, [tnaOrders, allPmOrders, todayIso]);
+
+  const buyerOptions = useMemo(
+    () =>
+      Array.from(new Set(unifiedOrders.map((o) => o.buyerName).filter(Boolean)))
+        .sort()
+        .map((v) => ({ value: v, label: v })),
+    [unifiedOrders]
+  );
+
+  const seasonOptions = useMemo(
+    () =>
+      Array.from(new Set(['Spring', 'Summer', 'Fall', 'Winter', ...unifiedOrders.map((o) => o.season).filter(Boolean)]))
+        .map((v) => ({ value: v, label: v })),
+    [unifiedOrders]
+  );
+
+  const applyGlobalFilters = (list: any[]) => {
+    const q = search.trim().toLowerCase();
+    return list.filter((o) => {
+      if (buyerFilter && o.buyerName !== buyerFilter) return false;
+      if (seasonFilter && o.season !== seasonFilter) return false;
+      if (!q) return true;
+      return `${o.internalOrderNo} ${o.styleNo} ${o.buyerName} ${o.season}`.toLowerCase().includes(q);
+    });
+  };
+
+  const gridDefinitions: Array<{
+    key: RouteGridKey;
+    label: string;
+    subtitle: string;
+    filterFn: (o: any) => boolean;
+  }> = [
+    {
+      key: 'direct',
+      label: 'Direct Orders',
+      subtitle: 'Order → Cutting → Sewing (No WAP)',
+      filterFn: (o) => o.isDirect,
+    },
+    {
+      key: 'single_wap',
+      label: 'Single WAP',
+      subtitle: '1 Embroidery / Print / WAP stage',
+      filterFn: (o) => o.isSingleWap,
+    },
+    {
+      key: 'double_wap',
+      label: 'Double WAP',
+      subtitle: '2+ Embroidery / Print / WAP stages',
+      filterFn: (o) => o.isDoubleWap,
+    },
+    {
+      key: 'auto_machine',
+      label: 'Auto Machine',
+      subtitle: 'Automatic / Bartack / Heat Seal',
+      filterFn: (o) => o.isAutoMachine,
+    },
+    {
+      key: 'preparation',
+      label: 'Preparation',
+      subtitle: 'Fusing / Kitting / Pre-Sewing',
+      filterFn: (o) => o.isPreparation,
+    },
+    {
+      key: 'buyer',
+      label: 'By Buyer',
+      subtitle: buyerFilter ? `Buyer: ${buyerFilter}` : 'All Buyers Breakdown',
+      filterFn: () => true,
+    },
+    {
+      key: 'season',
+      label: 'By Season',
+      subtitle: seasonFilter ? `Season: ${seasonFilter}` : 'All Seasons Breakdown',
+      filterFn: () => true,
+    },
+  ];
+
+  const gridSummaries = useMemo(() => {
+    const base = applyGlobalFilters(unifiedOrders);
+    return gridDefinitions.map((g) => {
+      const items = base.filter(g.filterFn);
+      const delayed = items.filter((x) => x.isDelayed);
+      const maxAge = delayed.reduce((mx, x) => Math.max(mx, x.ageingDays), 0);
+      return {
+        ...g,
+        total: items.length,
+        onTime: items.length - delayed.length,
+        delayed: delayed.length,
+        maxAge,
+      };
+    });
+  }, [unifiedOrders, search, buyerFilter, seasonFilter]);
+
+  const activeGridDef = gridDefinitions.find((g) => g.key === selectedGrid) || gridDefinitions[0];
+
+  const activeGridOrders = useMemo(() => {
+    const base = applyGlobalFilters(unifiedOrders).filter(activeGridDef.filterFn);
+    if (statusFilter === 'delayed') return base.filter((o) => o.isDelayed);
+    if (statusFilter === 'ontime') return base.filter((o) => !o.isDelayed);
+    return base;
+  }, [unifiedOrders, search, buyerFilter, seasonFilter, selectedGrid, statusFilter]);
+
+  // Per-Grid Reports (On Time / Delayed / Style Delayed / Ageing)
+  const gridReport = useMemo(() => {
+    const fullInGrid = applyGlobalFilters(unifiedOrders).filter(activeGridDef.filterFn);
+    const total = fullInGrid.length;
+    const delayedItems = fullInGrid.filter((o) => o.isDelayed);
+    const onTimeCount = total - delayedItems.length;
+    const uniqueStylesDelayed = new Set(delayedItems.map((o) => o.styleNo)).size;
+    const avgAgeing =
+      delayedItems.length > 0
+        ? Math.round((delayedItems.reduce((s, o) => s + o.ageingDays, 0) / delayedItems.length) * 10) / 10
+        : 0;
+    const maxAgeing = delayedItems.reduce((mx, o) => Math.max(mx, o.ageingDays), 0);
+    const b0_2 = delayedItems.filter((o) => o.ageingDays <= 2).length;
+    const b3_5 = delayedItems.filter((o) => o.ageingDays >= 3 && o.ageingDays <= 5).length;
+    const b6p = delayedItems.filter((o) => o.ageingDays > 5).length;
+    return {
+      total,
+      onTimeCount,
+      onTimePct: total > 0 ? Math.round((onTimeCount / total) * 100) : 100,
+      delayedCount: delayedItems.length,
+      delayedPct: total > 0 ? Math.round((delayedItems.length / total) * 100) : 0,
+      uniqueStylesDelayed,
+      avgAgeing,
+      maxAgeing,
+      b0_2,
+      b3_5,
+      b6p,
+    };
+  }, [unifiedOrders, search, buyerFilter, seasonFilter, selectedGrid]);
+
+  const maxStages = Math.max(0, ...activeGridOrders.map((o) => (o.stages || []).length));
+  const stageHeaders = Array.from({ length: maxStages }, (_, idx) => {
+    const sample = activeGridOrders.find((o) => o.stages?.[idx])?.stages?.[idx]?.stageName || `Stage ${idx + 1}`;
+    return sample;
   });
 
-  const stats = useMemo(() => {
-    let totalMilestones = 0;
-    let completed = 0;
-    let delayed = 0;
-    let pending = 0;
-    const today = new Date().toISOString().slice(0, 10);
-
-    for (const p of plans) {
-      for (const m of p.taMilestones || []) {
-        totalMilestones++;
-        if (m.status === 'Completed') completed++;
-        else if (m.status === 'Delayed' || (m.status === 'Pending' && m.plannedDate < today)) delayed++;
-        else pending++;
-      }
-    }
-    return { activeOrders: plans.length, totalMilestones, completed, delayed, pending };
-  }, [plans]);
-
-  const filteredPlans = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const today = new Date().toISOString().slice(0, 10);
-    return plans.filter((p: any) => {
-      const hasDelayed = (p.taMilestones || []).some(
-        (m: any) => m.status === 'Delayed' || (m.status === 'Pending' && m.plannedDate < today)
-      );
-      if (filterStatus === 'delayed' && !hasDelayed) return false;
-      if (filterStatus === 'ontrack' && hasDelayed) return false;
-      if (!q) return true;
-      const hay = [
-        p.orderId?.internalOrderNo,
-        p.orderId?.buyerName,
-        p.orderId?.styleNo,
-        p.planId,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [plans, search, filterStatus]);
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-
-  const getStageVisual = (m: any) => {
-    const isOverdue = m.status === 'Delayed' || (m.status === 'Pending' && m.plannedDate < todayIso);
-    if (m.status === 'Completed') {
-      return {
-        displayStatus: 'Completed',
-        bg: '#22C55E',
-        border: '#22C55E',
-        color: '#FFFFFF',
-        ring: 'none',
-        line: '#86EFAC',
-        icon: <CheckOutlined style={{ fontSize: 12 }} />,
-      };
-    }
-    if (isOverdue) {
-      return {
-        displayStatus: 'Delayed',
-        bg: '#F43F5E',
-        border: '#F43F5E',
-        color: '#FFFFFF',
-        ring: '0 0 0 4px #FFF1F2',
-        line: '#E2E8F0',
-        icon: <ExclamationOutlined style={{ fontSize: 12 }} />,
-      };
-    }
-    if (m.status === 'In Progress') {
-      return {
-        displayStatus: 'In Progress',
-        bg: '#3B82F6',
-        border: '#3B82F6',
-        color: '#FFFFFF',
-        ring: '0 0 0 4px #EFF6FF',
-        line: '#E2E8F0',
-        icon: <ClockCircleOutlined style={{ fontSize: 12 }} />,
-      };
-    }
+  const buildGridExport = (): TableExportPayload => {
+    const parts: string[] = [`Grid: ${activeGridDef.label}`];
+    if (buyerFilter) parts.push(`Buyer: ${buyerFilter}`);
+    if (seasonFilter) parts.push(`Season: ${seasonFilter}`);
+    if (statusFilter !== 'all') parts.push(`Status: ${statusFilter}`);
     return {
-      displayStatus: 'Pending',
-      bg: '#FFFFFF',
-      border: '#CBD5E1',
-      color: '#94A3B8',
-      ring: 'none',
-      line: '#E2E8F0',
-      icon: null,
+      title: `T&A Report — ${activeGridDef.label}`,
+      subtitle: `On Time: ${gridReport.onTimeCount} (${gridReport.onTimePct}%) · Delayed: ${gridReport.delayedCount} · Style Delayed: ${gridReport.uniqueStylesDelayed} · Max Ageing: ${gridReport.maxAgeing}d`,
+      filtersSummary: parts.join(' · '),
+      fileName: `tna-${selectedGrid}-${todayIso}`,
+      columns: [
+        { header: 'Order No', width: 14 },
+        { header: 'Buyer', width: 12 },
+        { header: 'Style', width: 12 },
+        { header: 'Season', width: 10, align: 'center' },
+        { header: 'Qty', width: 10, align: 'right' },
+        { header: 'Ship Date', width: 12, align: 'center' },
+        { header: 'Delayed Stages', width: 12, align: 'center' },
+        { header: 'Ageing (d)', width: 10, align: 'center' },
+        { header: 'Status', width: 11, align: 'center' },
+      ],
+      rows: activeGridOrders.map((o) => [
+        o.internalOrderNo,
+        o.buyerName,
+        o.styleNo,
+        o.season,
+        o.totalQuantity,
+        o.shipmentDate,
+        o.delayedStageCount,
+        o.ageingDays,
+        o.isDelayed ? 'Delayed' : 'On Time',
+      ]),
+      totalsRow: [
+        'TOTAL',
+        `${activeGridOrders.length} orders`,
+        `${gridReport.uniqueStylesDelayed} styles delayed`,
+        '',
+        activeGridOrders.reduce((s, o) => s + o.totalQuantity, 0),
+        '',
+        '',
+        `Max ${gridReport.maxAgeing}d`,
+        `${gridReport.onTimePct}% OK`,
+      ],
     };
   };
 
-  const activeStage = selectedDetail
-    ? selectedDetail.plan.taMilestones?.[selectedDetail.stageIndex]
-    : null;
+  const renderStageCell = (ord: any, idx: number) => {
+    const st = ord.stages?.[idx];
+    if (!st) return <span style={{ color: '#CBD5E1' }}>—</span>;
 
-  return (
-    <div>
-      {/* Header */}
-      <div className="page-header">
-        <div>
-          <h2>T&A Calendar (Time & Action)</h2>
-          <Typography.Text style={{ color: '#64748B' }}>
-            Click any stage circle on an order timeline to view full T&A milestone details, owner, planned vs actual dates, and delivery status.
-          </Typography.Text>
+    const isDelayed = st.status === 'Not Received' || st.isOverdue;
+    const isEarly = st.status === 'Received' && st.delayDays < 0;
+    const isDone = st.status === 'Received' && !isEarly;
+    const isSent = st.status === 'Sent';
+
+    const bg = isDelayed ? '#FFF1F2' : isEarly ? '#EFF6FF' : isDone ? '#ECFDF5' : isSent ? '#F0F9FF' : '#F8FAFC';
+    const border = isDelayed ? '#FDA4AF' : isEarly ? '#93C5FD' : isDone ? '#86EFAC' : isSent ? '#7DD3FC' : '#E2E8F0';
+    const accent = isDelayed ? '#BE123C' : isEarly ? '#1D4ED8' : isDone ? '#15803D' : isSent ? '#0369A1' : '#64748B';
+    const shortLbl = isDelayed
+      ? 'Delayed'
+      : isEarly
+      ? `Early ${Math.abs(st.delayDays)}d`
+      : isDone
+      ? 'On Time'
+      : isSent
+      ? 'In Prog'
+      : 'Pending';
+
+    return (
+      <div
+        onClick={() => ord.hasCustomTna && setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
+        title={ord.hasCustomTna ? `Click to update ${st.stageName}` : `${st.stageName} (Direct Order)`}
+        style={{
+          background: bg,
+          border: `1px solid ${border}`,
+          padding: '4px 7px',
+          cursor: ord.hasCustomTna ? 'pointer' : 'default',
+          textAlign: 'center',
+          lineHeight: 1.25,
+          minWidth: 96,
+        }}
+      >
+        <div style={{ fontSize: 10.5, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>{shortLbl}</div>
+        <div style={{ fontSize: 10, color: '#475569', whiteSpace: 'nowrap' }}>
+          {st.plannedReceiveDate ? String(st.plannedReceiveDate).slice(5) : '—'}
         </div>
       </div>
+    );
+  };
 
-      {/* KPI Strip */}
-      <Row gutter={[16, 16]} style={{ marginBottom: 20 }}>
-        <Col xs={12} md={6}>
-          <Card className="stat-card" bodyStyle={{ padding: '16px 20px' }}>
-            <Statistic title="Active Orders" value={stats.activeOrders} />
+  if (tnaLoading || ordersLoading) {
+    return (
+      <div style={{ textAlign: 'center', padding: 80 }}>
+        <Spin size="large" tip="Loading T&A Route Grids..." />
+      </div>
+    );
+  }
+
+  return (
+    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+      {/* Header + Global Filters */}
+      <div
+        className="page-header"
+        style={{ marginBottom: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
+      >
+        <div>
+          <h2 style={{ margin: 0 }}>T&amp;A Route Grids &amp; Reports</h2>
+          <Typography.Text style={{ color: '#64748B', fontSize: 13 }}>
+            Click any process grid below (Direct Orders, Single WAP, Double WAP, Auto Machine, Preparation, Buyer, or Season) to view stages, delay reports &amp; ageing.
+          </Typography.Text>
+        </div>
+        <Space wrap size={8}>
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
+            placeholder="Search order, style..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ width: 190 }}
+          />
+          <Select
+            allowClear
+            placeholder="All Buyers"
+            value={buyerFilter || undefined}
+            onChange={(v) => setBuyerFilter(v || '')}
+            style={{ width: 140 }}
+            options={buyerOptions}
+          />
+          <Select
+            allowClear
+            placeholder="All Seasons"
+            value={seasonFilter || undefined}
+            onChange={(v) => setSeasonFilter(v || '')}
+            style={{ width: 135 }}
+            options={seasonOptions}
+          />
+        </Space>
+      </div>
+
+      {/* 7 Neat Curved Route / Process Grid Cards — Balanced Full-Width (4 + 3), Zero Empty Space */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+        {gridSummaries.map((g, idx) => {
+          const hasDelay = g.delayed > 0;
+          const accent = hasDelay ? '#BE123C' : '#0F4C5C';
+          const basis = idx < 4 ? 'calc(25% - 9px)' : 'calc(33.333% - 8px)';
+          return (
+            <div
+              key={g.key}
+              onClick={() => {
+                setSelectedGrid(g.key);
+                setStatusFilter('all');
+                setGridModalOpen(true);
+              }}
+              style={{
+                flex: `1 1 ${basis}`,
+                minWidth: 210,
+                borderRadius: 14,
+                border: hasDelay ? '1px solid #FECDD3' : '1px solid #E2E8F0',
+                borderTop: `4px solid ${accent}`,
+                background: '#FFFFFF',
+                padding: '14px 16px',
+                cursor: 'pointer',
+                boxShadow: '0 3px 12px rgba(15, 23, 42, 0.05)',
+                transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.transform = 'translateY(-2px)';
+                e.currentTarget.style.boxShadow = '0 10px 24px rgba(15, 23, 42, 0.09)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = 'translateY(0)';
+                e.currentTarget.style.boxShadow = '0 4px 16px rgba(15, 23, 42, 0.05)';
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <strong style={{ fontSize: 15, color: '#0F172A' }}>{g.label}</strong>
+                <span
+                  style={{
+                    minWidth: 34,
+                    height: 34,
+                    borderRadius: 12,
+                    background: hasDelay ? '#FFF1F2' : '#E6F2F5',
+                    color: accent,
+                    fontSize: 16,
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    paddingInline: 8,
+                  }}
+                >
+                  {g.total}
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: '#64748B', marginTop: 6, marginBottom: 14 }}>{g.subtitle}</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
+                <Tag color="success" style={{ margin: 0, borderRadius: 999, paddingInline: 10 }}>
+                  On Time: {g.onTime}
+                </Tag>
+                <Tag color={hasDelay ? 'error' : 'default'} style={{ margin: 0, borderRadius: 999, paddingInline: 10 }}>
+                  Delayed: {g.delayed}
+                </Tag>
+                {g.maxAge > 0 && (
+                  <Tag color="warning" style={{ margin: 0, borderRadius: 999, paddingInline: 10 }}>
+                    Max {g.maxAge}d
+                  </Tag>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Compact Lower Summary Row — Uses Full Screen Cleanly With No Empty Void */}
+      <Row gutter={[12, 12]}>
+        <Col xs={24} lg={12}>
+          <Card
+            size="small"
+            title={<span style={{ fontSize: 13.5, fontWeight: 700, color: '#991B1B' }}>Delayed Orders Snapshot</span>}
+            style={{ borderRadius: 12, borderColor: '#E2E8F0', height: '100%' }}
+            bodyStyle={{ padding: '10px 12px' }}
+          >
+            {(() => {
+              const delayedList = applyGlobalFilters(unifiedOrders)
+                .filter((o) => o.isDelayed)
+                .sort((a, b) => b.ageingDays - a.ageingDays);
+              if (delayedList.length === 0) {
+                return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="All orders on track." />;
+              }
+              return (
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="orderId"
+                  dataSource={delayedList.slice(0, 6)}
+                  columns={[
+                    { title: 'Order / Style', render: (_: any, r: any) => <div><strong>{r.internalOrderNo}</strong><div style={{ fontSize: 11, color: '#64748B' }}>{r.styleNo} · {r.buyerName}</div></div> },
+                    { title: 'Route', render: (_: any, r: any) => (r.isDoubleWap ? 'Double WAP' : r.isSingleWap ? 'Single WAP' : 'Direct') },
+                    { title: 'Ship', dataIndex: 'shipmentDate', align: 'center' as const, render: (v: string) => (v ? v.slice(5) : '—') },
+                    { title: 'Ageing', dataIndex: 'ageingDays', align: 'center' as const, render: (v: number) => <Tag color="error" style={{ margin: 0, borderRadius: 999 }}>{v}d</Tag> },
+                  ]}
+                />
+              );
+            })()}
           </Card>
         </Col>
-        <Col xs={12} md={6}>
-          <Card className="stat-card" bodyStyle={{ padding: '16px 20px' }}>
-            <Statistic
-              title="Delayed / Overdue"
-              value={stats.delayed}
-              valueStyle={{ color: stats.delayed > 0 ? '#E11D48' : '#0F172A' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={12} md={6}>
-          <Card className="stat-card" bodyStyle={{ padding: '16px 20px' }}>
-            <Statistic
-              title="Pending Stages"
-              value={stats.pending}
-              valueStyle={{ color: '#475569' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={12} md={6}>
-          <Card className="stat-card" bodyStyle={{ padding: '16px 20px' }}>
-            <Statistic
-              title="Completed Stages"
-              value={stats.completed}
-              suffix={`/ ${stats.totalMilestones}`}
-              valueStyle={{ color: '#16A34A' }}
-            />
+        <Col xs={24} lg={12}>
+          <Card
+            size="small"
+            title={<span style={{ fontSize: 13.5, fontWeight: 700, color: '#0F4C5C' }}>Buyer &amp; Season Summary</span>}
+            style={{ borderRadius: 12, borderColor: '#E2E8F0', height: '100%' }}
+            bodyStyle={{ padding: '10px 12px' }}
+          >
+            {(() => {
+              const map = new Map<string, { key: string; buyer: string; season: string; total: number; delayed: number }>();
+              for (const o of applyGlobalFilters(unifiedOrders)) {
+                const k = `${o.buyerName}__${o.season}`;
+                const cur = map.get(k) || { key: k, buyer: o.buyerName, season: o.season, total: 0, delayed: 0 };
+                cur.total += 1;
+                if (o.isDelayed) cur.delayed += 1;
+                map.set(k, cur);
+              }
+              const rows = Array.from(map.values()).sort((a, b) => b.delayed - a.delayed || b.total - a.total);
+              return (
+                <Table
+                  size="small"
+                  pagination={false}
+                  rowKey="key"
+                  dataSource={rows.slice(0, 6)}
+                  columns={[
+                    { title: 'Buyer', dataIndex: 'buyer', render: (v: string) => <strong>{v}</strong> },
+                    { title: 'Season', dataIndex: 'season' },
+                    { title: 'Orders', dataIndex: 'total', align: 'center' as const },
+                    { title: 'On Time', align: 'center' as const, render: (_: any, r: any) => <Tag color="success" style={{ margin: 0, borderRadius: 999 }}>{r.total - r.delayed}</Tag> },
+                    { title: 'Delayed', dataIndex: 'delayed', align: 'center' as const, render: (v: number) => <Tag color={v > 0 ? 'error' : 'default'} style={{ margin: 0, borderRadius: 999 }}>{v}</Tag> },
+                  ]}
+                />
+              );
+            })()}
           </Card>
         </Col>
       </Row>
 
-      {/* Live Order Custom T&A Matrix Table (Clean Industrial Teal ERP Look) */}
-      {tnaOrders.length > 0 && (() => {
-        const q = search.trim().toLowerCase();
-        const filteredCustom = tnaOrders.filter((ord: any) => {
-          const hasDelay = (ord.stages || []).some((s: any) => s.status === 'Not Received' || s.isOverdue);
-          if (filterStatus === 'delayed' && !hasDelay) return false;
-          if (filterStatus === 'ontrack' && hasDelay) return false;
-          if (!q) return true;
-          return `${ord.internalOrderNo} ${ord.styleNo} ${ord.buyerName}`.toLowerCase().includes(q);
-        });
-
-        const maxStages = Math.max(
-          0,
-          ...filteredCustom.map((o: any) => (o.stages || []).length)
-        );
-        const stageHeaders = Array.from({ length: maxStages }, (_, idx) => {
-          const sample = filteredCustom.find((o: any) => o.stages?.[idx])?.stages?.[idx]?.stageName || `Stage ${idx + 1}`;
-          return idx === 2 ? 'WAP / Embroidery' : sample;
-        });
-
-        const renderStageCell = (ord: any, idx: number) => {
-          const st = ord.stages?.[idx];
-          if (!st) return <span style={{ color: '#CBD5E1' }}>—</span>;
-
-          const isDelayed = st.status === 'Not Received' || st.isOverdue;
-          const isEarly = st.status === 'Received' && st.delayDays < 0;
-          const isDone = st.status === 'Received' && !isEarly;
-          const isSent = st.status === 'Sent';
-
-          const bg = isDelayed ? '#FFF1F2' : isEarly ? '#EFF6FF' : isDone ? '#ECFDF5' : isSent ? '#F0F9FF' : '#F8FAFC';
-          const border = isDelayed ? '#FDA4AF' : isEarly ? '#93C5FD' : isDone ? '#86EFAC' : isSent ? '#7DD3FC' : '#E2E8F0';
-          const accent = isDelayed ? '#BE123C' : isEarly ? '#1D4ED8' : isDone ? '#15803D' : isSent ? '#0369A1' : '#64748B';
-          const shortLbl = isDelayed
-            ? 'Delayed'
-            : isEarly
-            ? `Early ${Math.abs(st.delayDays)}d`
-            : isDone
-            ? 'On Time'
-            : isSent
-            ? 'In Prog'
-            : 'Pending';
-
-          return (
-            <div
-              onClick={() => setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
-              title={`${st.stageName} · ${st.vendorName || 'Internal'} · Plan: ${st.plannedReceiveDate || '—'}${st.remarks ? ` · ${st.remarks}` : ''}`}
-              style={{
-                background: bg,
-                border: `1px solid ${border}`,
-                borderRadius: 6,
-                padding: '5px 8px',
-                cursor: 'pointer',
-                textAlign: 'center',
-                lineHeight: 1.25,
-                minWidth: 108,
-              }}
-            >
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>
-                {shortLbl}
+      {/* Centered Modal Detail Table (Frozen KPI Strip + Frozen Table Header, Scrollable Rows) */}
+      <Modal
+        centered
+        open={gridModalOpen}
+        onCancel={() => setGridModalOpen(false)}
+        footer={null}
+        width="94vw"
+        style={{ maxWidth: 1260 }}
+        bodyStyle={{ padding: '14px 18px 18px' }}
+        title={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingRight: 28 }}>
+            <Space size={8}>
+              <span style={{ color: '#0F4C5C', fontWeight: 700, fontSize: 16 }}>{activeGridDef.label}</span>
+              <Tag style={{ margin: 0, borderRadius: 999 }}>{activeGridOrders.length} orders</Tag>
+            </Space>
+            <Space wrap size={8}>
+              <Segmented
+                size="small"
+                value={statusFilter}
+                onChange={(v) => setStatusFilter(v as any)}
+                options={[
+                  { value: 'all', label: 'All' },
+                  { value: 'delayed', label: 'Delayed' },
+                  { value: 'ontime', label: 'On Time' },
+                ]}
+              />
+              <PageExportButtons size="small" buildPayload={buildGridExport} />
+            </Space>
+          </div>
+        }
+      >
+        {/* Frozen Per-Grid Reports Strip */}
+        <Row gutter={[10, 10]} style={{ marginBottom: 12 }}>
+          <Col xs={12} md={6}>
+            <Card size="small" style={{ borderColor: '#86EFAC', background: '#F0FDF4', borderRadius: 10 }}>
+              <Statistic
+                title={`${activeGridDef.label} On Time`}
+                value={gridReport.onTimeCount}
+                suffix={`/ ${gridReport.total} (${gridReport.onTimePct}%)`}
+                valueStyle={{ fontSize: 17, color: '#166534', fontWeight: 700 }}
+              />
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small" style={{ borderColor: gridReport.delayedCount > 0 ? '#FCA5A5' : '#CBD5E1', background: gridReport.delayedCount > 0 ? '#FEF2F2' : '#FFFFFF', borderRadius: 10 }}>
+              <Statistic
+                title={`${activeGridDef.label} Delayed`}
+                value={gridReport.delayedCount}
+                suffix={`(${gridReport.delayedPct}%)`}
+                valueStyle={{ fontSize: 17, color: gridReport.delayedCount > 0 ? '#991B1B' : '#0F172A', fontWeight: 700 }}
+              />
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small" style={{ borderColor: '#CBD5E1', background: '#FFFFFF', borderRadius: 10 }}>
+              <Statistic
+                title="Style Delayed (Unique)"
+                value={gridReport.uniqueStylesDelayed}
+                valueStyle={{ fontSize: 17, color: gridReport.uniqueStylesDelayed > 0 ? '#991B1B' : '#0F172A', fontWeight: 700 }}
+              />
+            </Card>
+          </Col>
+          <Col xs={12} md={6}>
+            <Card size="small" style={{ borderColor: '#CBD5E1', background: '#F8FAFC', borderRadius: 10 }}>
+              <div style={{ fontSize: 12, color: '#64748B', marginBottom: 4 }}>Ageing (Avg / Max Days)</div>
+              <div style={{ fontSize: 17, fontWeight: 700, color: '#0F172A' }}>
+                {gridReport.avgAgeing}d <span style={{ color: '#64748B', fontWeight: 400 }}>/</span> {gridReport.maxAgeing}d
               </div>
-              <div style={{ fontSize: 10, color: '#475569', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                {st.plannedReceiveDate ? st.plannedReceiveDate.slice(5) : '—'}
+              <div style={{ fontSize: 11, color: '#475569' }}>
+                0–2d: {gridReport.b0_2} · 3–5d: {gridReport.b3_5} · &gt;5d: {gridReport.b6p}
               </div>
-            </div>
-          );
-        };
+            </Card>
+          </Col>
+        </Row>
 
-        return (
-          <Card
-            className="stat-card"
-            style={{ marginBottom: 20 }}
-            bodyStyle={{ padding: 0, overflowX: 'auto' }}
-            title={
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                <Space size={8}>
-                  <span style={{ color: '#0F4C5C', fontWeight: 700 }}>
-                    Order T&amp;A Stage Matrix
-                  </span>
-                  <Tag style={{ margin: 0, background: '#E6F2F5', borderColor: '#B5D2D9', color: '#0F4C5C' }}>
-                    {filteredCustom.length} orders
-                  </Tag>
-                </Space>
-                <Space wrap size={8}>
-                  <Input
-                    allowClear
-                    size="small"
-                    prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-                    placeholder="Search order, style, buyer..."
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    style={{ width: 210 }}
-                  />
-                  <Segmented
-                    size="small"
-                    value={filterStatus}
-                    onChange={(v) => setFilterStatus(v as any)}
-                    options={[
-                      { value: 'all', label: 'All' },
-                      { value: 'delayed', label: 'Delayed' },
-                      { value: 'ontrack', label: 'On Track' },
-                    ]}
-                  />
-                </Space>
-              </div>
-            }
-          >
-            <Table
-              size="small"
-              pagination={false}
-              rowKey={(r: any) => String(r._id)}
-              dataSource={filteredCustom}
-              scroll={{ x: 1080 }}
-              locale={{ emptyText: 'No orders match this filter.' }}
-              columns={[
-                {
-                  title: 'Order / Style',
-                  fixed: 'left' as const,
-                  width: 170,
-                  render: (_: any, ord: any) => (
-                    <div style={{ lineHeight: 1.3 }}>
-                      <div style={{ fontWeight: 700, color: '#0F4C5C', fontSize: 12 }}>{ord.internalOrderNo}</div>
-                      <div style={{ fontSize: 11, color: '#334155', fontWeight: 600 }}>
-                        {ord.styleNo} <span style={{ color: '#64748B', fontWeight: 400 }}>· {ord.buyerName}</span>
-                      </div>
-                    </div>
+        {activeGridOrders.length === 0 ? (
+          <Empty
+            description={`No orders currently classified under "${activeGridDef.label}". Add matching stages in Planning Management → Custom T&A tab.`}
+          />
+        ) : (
+          <Table
+            size="small"
+            bordered
+            sticky
+            rowKey="orderId"
+            dataSource={activeGridOrders}
+            pagination={false}
+            scroll={{ x: Math.max(960, 480 + stageHeaders.length * 108), y: '52vh' }}
+            columns={[
+              {
+                title: 'Order / Style',
+                fixed: 'left',
+                width: 170,
+                render: (_: any, r: any) => (
+                  <div>
+                    <strong style={{ color: '#0F172A' }}>{r.internalOrderNo}</strong>
+                    <div style={{ fontSize: 11, color: '#475569' }}>{r.styleNo} · {r.buyerName}</div>
+                  </div>
+                ),
+              },
+              {
+                title: 'Season',
+                dataIndex: 'season',
+                width: 85,
+                align: 'center' as const,
+              },
+              {
+                title: 'Qty',
+                dataIndex: 'totalQuantity',
+                width: 85,
+                align: 'right' as const,
+                render: (v: number) => v.toLocaleString(),
+              },
+              {
+                title: 'Ship',
+                dataIndex: 'shipmentDate',
+                width: 90,
+                align: 'center' as const,
+                render: (v: string) => (v ? v.slice(5) : '—'),
+              },
+              ...stageHeaders.map((hdr, idx) => ({
+                title: `${idx + 1}. ${hdr}`,
+                width: 112,
+                align: 'center' as const,
+                render: (_: any, r: any) => renderStageCell(r, idx),
+              })),
+              {
+                title: 'Ageing',
+                dataIndex: 'ageingDays',
+                width: 78,
+                align: 'center' as const,
+                render: (v: number) =>
+                  v > 0 ? (
+                    <Tag color={v > 5 ? 'error' : v >= 3 ? 'warning' : 'gold'} style={{ margin: 0 }}>
+                      {v}d
+                    </Tag>
+                  ) : (
+                    <span style={{ color: '#64748B' }}>0d</span>
                   ),
-                },
-                {
-                  title: 'Qty',
-                  dataIndex: 'totalQuantity',
-                  width: 76,
-                  align: 'right' as const,
-                  render: (v: number) => <strong style={{ fontSize: 11.5 }}>{Number(v || 0).toLocaleString()}</strong>,
-                },
-                {
-                  title: 'Ship',
-                  dataIndex: 'shipmentDate',
-                  width: 82,
-                  align: 'center' as const,
-                  render: (v: string) => <span style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{v ? v.slice(5) : '—'}</span>,
-                },
-                ...stageHeaders.map((hdr, idx) => ({
-                  title: <span style={{ fontSize: 11 }}>{idx + 1}. {hdr}</span>,
-                  key: `st-${idx}`,
-                  width: 122,
-                  align: 'center' as const,
-                  render: (_: any, ord: any) => renderStageCell(ord, idx),
-                })),
-                {
-                  title: 'Done',
-                  width: 72,
-                  align: 'center' as const,
-                  render: (_: any, ord: any) => {
-                    const stg = ord.stages || [];
-                    const done = stg.filter((s: any) => s.status === 'Received').length;
-                    const bad = stg.some((s: any) => s.status === 'Not Received' || s.isOverdue);
-                    return (
-                      <Tag color={bad ? 'error' : done === stg.length ? 'success' : 'blue'} style={{ margin: 0, fontWeight: 700 }}>
-                        {done}/{stg.length}
-                      </Tag>
-                    );
-                  },
-                },
-              ]}
-            />
-          </Card>
-        );
-      })()}
+              },
+              {
+                title: 'Status',
+                width: 90,
+                align: 'center' as const,
+                render: (_: any, r: any) =>
+                  r.isDelayed ? (
+                    <Tag color="error" style={{ margin: 0 }}>Delayed</Tag>
+                  ) : (
+                    <Tag color="success" style={{ margin: 0 }}>On Time</Tag>
+                  ),
+              },
+            ]}
+          />
+        )}
+      </Modal>
 
-      {/* Custom T&A Stage Update & Variance Drawer */}
+      {/* Edit Custom T&A Stage Drawer */}
       <Drawer
+        open={Boolean(activeCustom)}
+        onClose={() => setActiveCustom(null)}
+        width={420}
         title={
           activeCustom
             ? `${activeCustom.order.internalOrderNo} — ${activeCustom.draft.stageName}`
-            : 'T&A Stage Details'
+            : 'Update Stage'
         }
-        open={Boolean(activeCustom)}
-        onClose={() => setActiveCustom(null)}
-        width={460}
         extra={
           <Button
             type="primary"
             loading={updateCustomStageMutation.isPending}
             onClick={() => updateCustomStageMutation.mutate()}
           >
-            Update Stage
+            Save Stage
           </Button>
         }
       >
         {activeCustom && (
-          <Space direction="vertical" size={14} style={{ width: '100%' }}>
-            <Card size="small" style={{ background: '#F8FAFC' }}>
-              <Row gutter={[8, 8]} style={{ fontSize: 13 }}>
-                <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Style</div><strong>{activeCustom.order.styleNo}</strong></Col>
-                <Col span={12}><div style={{ color: '#64748B', fontSize: 11 }}>Buyer</div><strong>{activeCustom.order.buyerName}</strong></Col>
-                <Col span={24}>
-                  <div style={{ color: '#64748B', fontSize: 11 }}>Variance vs Planned Date</div>
-                  <strong style={{ color: activeCustom.draft.delayDays > 0 ? '#E11D48' : activeCustom.draft.delayDays < 0 ? '#2563EB' : '#16A34A' }}>
-                    {activeCustom.draft.computedLabel || activeCustom.draft.status}
-                  </strong>
-                </Col>
-              </Row>
-            </Card>
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <Alert
+              type="info"
+              showIcon
+              message={`Planned Receive: ${activeCustom.draft.plannedReceiveDate || '—'} · Vendor: ${activeCustom.draft.vendorName || 'Internal'}`}
+            />
             <div>
-              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Status</div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Status</div>
               <Select
                 style={{ width: '100%' }}
                 value={activeCustom.draft.status}
-                options={[
-                  { value: 'Pending', label: 'Pending' },
-                  { value: 'Sent', label: 'Sent' },
-                  { value: 'Received', label: 'Received' },
-                  { value: 'Not Received', label: 'Not Received (Reschedule Next Day)' },
-                ]}
                 onChange={(v) =>
-                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, status: v } })
-                }
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Sent Date</div>
-              <Input
-                type="date"
-                value={activeCustom.draft.sentDate || ''}
-                onChange={(e) =>
-                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, sentDate: e.target.value } })
-                }
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Planned Receive Date</div>
-              <Input
-                type="date"
-                value={activeCustom.draft.plannedReceiveDate || ''}
-                onChange={(e) =>
                   setActiveCustom({
                     ...activeCustom,
-                    draft: { ...activeCustom.draft, plannedReceiveDate: e.target.value },
+                    draft: { ...activeCustom.draft, status: v },
                   })
                 }
+                options={[
+                  { value: 'Pending', label: 'Pending' },
+                  { value: 'Sent', label: 'Sent / In Progress' },
+                  { value: 'Received', label: 'Received' },
+                  { value: 'Not Received', label: 'Not Received (Delayed)' },
+                ]}
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Actual Receive Date</div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Actual Receive Date</div>
               <Input
                 type="date"
                 value={activeCustom.draft.actualReceiveDate || ''}
                 onChange={(e) =>
                   setActiveCustom({
                     ...activeCustom,
-                    draft: {
-                      ...activeCustom.draft,
-                      actualReceiveDate: e.target.value,
-                      status: e.target.value ? 'Received' : activeCustom.draft.status,
-                    },
+                    draft: { ...activeCustom.draft, actualReceiveDate: e.target.value },
                   })
                 }
               />
             </div>
             <div>
-              <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>Remarks / Delay Reason</div>
+              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Remarks</div>
               <Input.TextArea
                 rows={3}
-                placeholder="Why delayed / not received?"
                 value={activeCustom.draft.remarks || ''}
                 onChange={(e) =>
-                  setActiveCustom({ ...activeCustom, draft: { ...activeCustom.draft, remarks: e.target.value } })
+                  setActiveCustom({
+                    ...activeCustom,
+                    draft: { ...activeCustom.draft, remarks: e.target.value },
+                  })
                 }
               />
             </div>
-            {activeCustom.draft.rescheduledDate && (
-              <Alert
-                type="warning"
-                showIcon
-                message={`Rescheduled Next Working Day: ${activeCustom.draft.rescheduledDate}`}
-              />
-            )}
           </Space>
         )}
       </Drawer>
-
-      {/* Search & Filter Toolbar */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 12,
-          marginBottom: 16,
-        }}
-      >
-        <Input
-          allowClear
-          prefix={<SearchOutlined style={{ color: '#94A3B8' }} />}
-          placeholder="Search order no, buyer, style..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{ width: 280 }}
-        />
-        <Segmented
-          value={filterStatus}
-          onChange={(v) => setFilterStatus(v as 'all' | 'delayed' | 'ontrack')}
-          options={[
-            { value: 'all', label: `All (${plans.length})` },
-            { value: 'delayed', label: 'Has Delayed' },
-            { value: 'ontrack', label: 'On Track' },
-          ]}
-        />
-      </div>
-
-      {/* Horizontal Stepper Cards */}
-      {isLoading ? (
-        <Card className="stat-card" loading />
-      ) : filteredPlans.length === 0 ? (
-        <Card className="stat-card">
-          <Empty description="No T&A orders match your filter." />
-        </Card>
-      ) : (
-        <Space direction="vertical" size={14} style={{ width: '100%' }}>
-          {filteredPlans.map((plan: any) => {
-            const milestones = plan.taMilestones || [];
-            const hasDelayed = milestones.some(
-              (m: any) => m.status === 'Delayed' || (m.status === 'Pending' && m.plannedDate < todayIso)
-            );
-            return (
-              <Card
-                key={plan._id}
-                className="stat-card"
-                bodyStyle={{ padding: '18px 22px' }}
-              >
-                {/* Order Summary Row */}
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 12,
-                    marginBottom: 18,
-                  }}
-                >
-                  <div>
-                    <Space size={10} wrap>
-                      <Typography.Text strong style={{ fontSize: 15, color: '#0F172A' }}>
-                        {plan.orderId?.internalOrderNo || plan.planId}
-                      </Typography.Text>
-                      <Typography.Text style={{ fontSize: 13, color: '#64748B' }}>
-                        {plan.orderId?.buyerName} · {plan.orderId?.styleNo} ·{' '}
-                        {plan.orderId?.totalQuantity?.toLocaleString() || 0} pcs
-                      </Typography.Text>
-                    </Space>
-                  </div>
-                  <Space size={10} wrap>
-                    <Typography.Text style={{ fontSize: 12, color: '#64748B' }}>
-                      Ship: <strong style={{ color: '#0F172A' }}>{plan.orderId?.shipmentDate || '—'}</strong>
-                    </Typography.Text>
-                    <StatusBadge status={hasDelayed ? 'Delayed' : 'On time'} />
-                    <StatusBadge status={plan.status} />
-                  </Space>
-                </div>
-
-                {/* Horizontal Stepper Track */}
-                <div style={{ overflowX: 'auto', paddingBottom: 4 }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', minWidth: Math.max(620, milestones.length * 130) }}>
-                    {milestones.map((m: any, idx: number) => {
-                      const vis = getStageVisual(m);
-                      const isActive =
-                        selectedDetail?.plan?._id === plan._id &&
-                        selectedDetail?.stageIndex === idx;
-
-                      return (
-                        <div
-                          key={`${plan._id}-${idx}`}
-                          onClick={() => setSelectedDetail({ plan, stageIndex: idx })}
-                          style={{
-                            flex: 1,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            position: 'relative',
-                            textAlign: 'center',
-                            cursor: 'pointer',
-                            paddingInline: 6,
-                          }}
-                        >
-                          {/* Connector line to next stage */}
-                          {idx < milestones.length - 1 && (
-                            <div
-                              style={{
-                                position: 'absolute',
-                                top: 14,
-                                left: '50%',
-                                width: '100%',
-                                height: 2,
-                                backgroundColor: vis.line,
-                                zIndex: 0,
-                              }}
-                            />
-                          )}
-
-                          {/* Stage Circle */}
-                          <div
-                            title={`Click to view full details for ${m.milestone}`}
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: '50%',
-                              backgroundColor: vis.bg,
-                              border: `2px solid ${isActive ? '#2563EB' : vis.border}`,
-                              color: vis.color,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              boxShadow: isActive ? '0 0 0 4px #DBEAFE' : vis.ring,
-                              zIndex: 1,
-                              transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                              fontWeight: 600,
-                              fontSize: 12,
-                            }}
-                          >
-                            {vis.icon || idx + 1}
-                          </div>
-
-                          {/* Stage Name & Dates */}
-                          <div
-                            style={{
-                              marginTop: 8,
-                              fontSize: 12,
-                              fontWeight: 600,
-                              color: isActive ? '#2563EB' : '#0F172A',
-                              maxWidth: 125,
-                              lineHeight: 1.3,
-                            }}
-                          >
-                            {m.milestone}
-                          </div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
-                            {m.plannedDate}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: 11,
-                              marginTop: 1,
-                              color:
-                                vis.displayStatus === 'Delayed'
-                                  ? '#E11D48'
-                                  : vis.displayStatus === 'Completed'
-                                    ? '#16A34A'
-                                    : '#94A3B8',
-                              fontWeight: vis.displayStatus === 'Delayed' ? 600 : 400,
-                            }}
-                          >
-                            {m.actualDate ? `Act: ${m.actualDate}` : vis.displayStatus}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </Space>
-      )}
-
-      {/* Full T&A Stage Details Drawer */}
-      <Drawer
-        title={
-          selectedDetail
-            ? `T&A Details — ${selectedDetail.plan.orderId?.internalOrderNo || selectedDetail.plan.planId}`
-            : 'T&A Details'
-        }
-        open={selectedDetail !== null}
-        onClose={() => setSelectedDetail(null)}
-        width={520}
-      >
-        {selectedDetail && activeStage && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            {/* Order Header Summary */}
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 10,
-                background: '#F8FAFC',
-                border: '1px solid #E2E8F0',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <Typography.Text strong style={{ fontSize: 15, color: '#0F172A' }}>
-                  {selectedDetail.plan.orderId?.styleNo} — {selectedDetail.plan.orderId?.buyerName}
-                </Typography.Text>
-                <StatusBadge status={selectedDetail.plan.deliveryForecast?.deliveryStatus} />
-              </div>
-              <Space wrap size={8}>
-                <Tag>Qty: {selectedDetail.plan.orderId?.totalQuantity?.toLocaleString() || 0} pcs</Tag>
-                <Tag color="blue">Line: {selectedDetail.plan.sewingPlan?.lineName || 'Unassigned'}</Tag>
-                <Tag>Ship: {selectedDetail.plan.orderId?.shipmentDate || '—'}</Tag>
-                <Tag>Buffer: {selectedDetail.plan.deliveryForecast?.bufferWorkingDays ?? 0}d</Tag>
-              </Space>
-            </div>
-
-            {/* Selected Stage Highlight Card */}
-            <div
-              style={{
-                padding: 16,
-                borderRadius: 12,
-                background: '#EFF6FF',
-                border: '1px solid #BFDBFE',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <Typography.Text strong style={{ fontSize: 15, color: '#1E3A8A' }}>
-                  Stage {selectedDetail.stageIndex + 1}: {activeStage.milestone}
-                </Typography.Text>
-                <StatusBadge status={getStageVisual(activeStage).displayStatus} />
-              </div>
-              <Row gutter={[12, 10]} style={{ fontSize: 13 }}>
-                <Col span={12}>
-                  <div style={{ color: '#64748B', fontSize: 11 }}>Responsible Owner</div>
-                  <div style={{ fontWeight: 600, color: '#0F172A' }}>{activeStage.owner || '—'}</div>
-                </Col>
-                <Col span={12}>
-                  <div style={{ color: '#64748B', fontSize: 11 }}>Planned Date</div>
-                  <div style={{ fontWeight: 600, color: '#0F172A' }}>{activeStage.plannedDate || '—'}</div>
-                </Col>
-                <Col span={12}>
-                  <div style={{ color: '#64748B', fontSize: 11 }}>Actual Completion Date</div>
-                  <div style={{ fontWeight: 600, color: '#0F172A' }}>{activeStage.actualDate || 'Not completed yet'}</div>
-                </Col>
-                <Col span={12}>
-                  <div style={{ color: '#64748B', fontSize: 11 }}>Schedule Note</div>
-                  <div style={{ fontWeight: 500, color: '#334155' }}>
-                    {activeStage.notes ||
-                      (getStageVisual(activeStage).displayStatus === 'Delayed'
-                        ? 'Past planned date — follow up with owner'
-                        : 'On planned schedule')}
-                  </div>
-                </Col>
-              </Row>
-            </div>
-
-            <Divider style={{ margin: '4px 0' }} />
-
-            {/* Full T&A Milestone Breakdown Table */}
-            <div>
-              <Typography.Text strong style={{ display: 'block', marginBottom: 10 }}>
-                All T&A Milestones (click any row to inspect)
-              </Typography.Text>
-              <Table
-                size="small"
-                pagination={false}
-                rowKey={(_, i) => String(i)}
-                dataSource={selectedDetail.plan.taMilestones || []}
-                onRow={(_, index) => ({
-                  onClick: () =>
-                    index !== undefined &&
-                    setSelectedDetail({ plan: selectedDetail.plan, stageIndex: index }),
-                  style: {
-                    cursor: 'pointer',
-                    background: index === selectedDetail.stageIndex ? '#EFF6FF' : undefined,
-                  },
-                })}
-                columns={[
-                  { title: '#', render: (_, __, i) => i + 1, width: 40 },
-                  { title: 'Stage / Milestone', dataIndex: 'milestone' },
-                  { title: 'Owner', dataIndex: 'owner', width: 110 },
-                  { title: 'Planned', dataIndex: 'plannedDate', width: 96 },
-                  { title: 'Actual', dataIndex: 'actualDate', width: 96, render: (v: any) => v || '—' },
-                  {
-                    title: 'Status',
-                    width: 100,
-                    render: (_: any, r: any) => <StatusBadge status={getStageVisual(r).displayStatus} />,
-                  },
-                ]}
-              />
-            </div>
-          </Space>
-        )}
-      </Drawer>
-    </div>
+    </Space>
   );
 };
-

@@ -19,7 +19,8 @@ import {
   SearchOutlined,
   ReloadOutlined,
   LogoutOutlined,
-  DesktopOutlined,
+  BellOutlined,
+  DashboardOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
@@ -29,13 +30,16 @@ interface MobileExecutivePageProps {
   onSwitchToDesktop: () => void;
 }
 
-type MobileTab = 'home' | 'orders' | 'lines' | 'delays';
+type MobileTab = 'home' | 'orders' | 'lines' | 'actuals' | 'delays';
 
 export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
-  onSwitchToDesktop,
+  onSwitchToDesktop: _onSwitchToDesktop,
 }) => {
   const { user, logout } = useAuth();
   const [tab, setTab] = useState<MobileTab>('home');
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
   const [orderSearch, setOrderSearch] = useState('');
   const [orderFilter, setOrderFilter] = useState<'all' | 'delayed' | 'waiting' | 'ontime'>('all');
   const [orderPage, setOrderPage] = useState(1);
@@ -151,6 +155,38 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
     refetchDigest();
   };
 
+  const requestNotificationPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      alert('This phone browser/WebView does not support system push popups yet — alerts still show inside this app.');
+      return;
+    }
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+      if (res === 'granted') {
+        const top = allAlerts[0];
+        new Notification(top ? `[${top.severity.toUpperCase()}] ${top.title}` : 'ESSTEE Plan Alerts Enabled', {
+          body: top ? top.message : 'You will receive critical factory alerts here.',
+        });
+      }
+    } catch {
+      setNotifPerm('denied');
+    }
+  };
+
+  const sendTemporaryAlert = () => {
+    const top = allAlerts[0];
+    const title = top ? `[${top.severity.toUpperCase()}] ${top.title}` : 'ESSTEE Plan — Test Alert';
+    const body = top
+      ? top.message
+      : `Total Orders: ${kpis.totalOrders ?? 0} | Delayed: ${kpis.delayedOrders ?? 0} | OTD: ${kpis.otdPct ?? 100}%`;
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    } else {
+      alert(`${title}\n\n${body}`);
+    }
+  };
+
   const kpiCards = [
     {
       label: 'Total Orders',
@@ -253,17 +289,18 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
         <Space size={6}>
           <Button
             size="small"
+            icon={<BellOutlined />}
+            onClick={notifPerm === 'granted' ? sendTemporaryAlert : requestNotificationPermission}
+            aria-label="Notification permission"
+          >
+            {notifPerm === 'granted' ? 'Test Alert' : 'Allow'}
+          </Button>
+          <Button
+            size="small"
             icon={<ReloadOutlined spin={digestFetching} />}
             onClick={refreshAll}
             aria-label="Refresh"
           />
-          <Button
-            size="small"
-            icon={<DesktopOutlined />}
-            onClick={onSwitchToDesktop}
-          >
-            Desktop
-          </Button>
           <Button
             size="small"
             icon={<LogoutOutlined />}
@@ -280,6 +317,42 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
             <Spin size="large" />
           </div>
         ) : null}
+
+        {/* Notification Permission Banner (when not yet granted) */}
+        {notifPerm !== 'granted' && (
+          <div
+            style={{
+              marginBottom: 12,
+              background: '#EFF6FF',
+              border: '1px solid #93C5FD',
+              borderRadius: 6,
+              padding: '10px 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 12, color: '#1E3A8A', lineHeight: 1.35 }}>
+              <strong>{notifPerm === 'denied' ? 'Notifications Blocked' : 'Enable Notifications'}</strong>
+              <div style={{ fontSize: 11, color: '#334155' }}>
+                {notifPerm === 'denied'
+                  ? 'Allow notifications in your phone browser/app settings.'
+                  : 'Tap Allow to get instant temporary critical alerts.'}
+              </div>
+            </div>
+            <Space size={4}>
+              {notifPerm !== 'denied' && (
+                <Button size="small" type="primary" onClick={requestNotificationPermission}>
+                  Allow
+                </Button>
+              )}
+              <Button size="small" onClick={sendTemporaryAlert}>
+                Test
+              </Button>
+            </Space>
+          </div>
+        )}
 
         {/* TAB 1: HOME */}
         {!digestLoading && tab === 'home' && (
@@ -532,7 +605,93 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
           </Space>
         )}
 
-        {/* TAB 4: DELAYS */}
+        {/* TAB 4: ACTUALS (LIVE IOT) */}
+        {tab === 'actuals' && (
+          <Space direction="vertical" size={10} style={{ width: '100%' }}>
+            <div
+              style={{
+                background: '#FFFFFF',
+                border: '1px solid #CBD5E1',
+                borderRadius: 6,
+                padding: '10px 12px',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0F172A' }}>Live IoT Actuals</div>
+                <div style={{ fontSize: 11, color: '#64748B' }}>
+                  {iotInsights?.snapshotDate ? `Date: ${iotInsights.snapshotDate} · H${iotInsights.activeHourIndex || 0}` : 'No snapshot available'}
+                </div>
+              </div>
+              <Tag color={iotInsights?.hasData ? 'success' : 'default'} style={{ margin: 0 }}>
+                {iotInsights?.hasData ? `Proj: ${(iotInsights.projectedFloorTotal || 0).toLocaleString()}` : 'Offline'}
+              </Tag>
+            </div>
+
+            {iotInsights?.bestLine && (
+              <div
+                style={{
+                  background: '#F0FDF4',
+                  border: '1px solid #86EFAC',
+                  borderRadius: 6,
+                  padding: '8px 12px',
+                  fontSize: 12,
+                  color: '#166534',
+                }}
+              >
+                <strong>Top Line:</strong> {iotInsights.bestLine.line} ({iotInsights.bestLine.styleNo}) — {iotInsights.bestLine.avgEfficiencyPct}% eff · {iotInsights.bestLine.totalPcs} pcs
+              </div>
+            )}
+
+            {(iotInsights?.lineInsights || []).length === 0 ? (
+              <Empty description="No live IoT hourly data found yet." />
+            ) : (
+              (iotInsights.lineInsights as any[]).map((il) => {
+                const isStop = Boolean(il.stoppageAlert);
+                const isDrop = Boolean(il.speedDropAlert);
+                return (
+                  <div
+                    key={`${il.line}-${il.styleNo}`}
+                    style={{
+                      background: isStop ? '#FEF2F2' : '#FFFFFF',
+                      border: `1px solid ${isStop ? '#FCA5A5' : isDrop ? '#FCD34D' : '#CBD5E1'}`,
+                      borderRadius: 6,
+                      padding: '10px 12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <strong style={{ fontSize: 13, color: '#0F172A' }}>
+                        {il.line} · {il.styleNo || '—'}
+                      </strong>
+                      <Tag color={isStop ? 'error' : isDrop ? 'warning' : 'success'} style={{ margin: 0 }}>
+                        {isStop ? 'Stopped' : isDrop ? 'Slow' : `${il.actualEffPct ?? 0}% eff`}
+                      </Tag>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#475569', marginTop: 4 }}>
+                      Actual: <strong>{il.actualPcs ?? 0} pcs</strong>
+                      {il.plannedDailyCap ? ` / Goal ${il.plannedDailyCap}` : ''}
+                      {il.runRatePerHr ? ` · ${il.runRatePerHr}/hr` : ''}
+                    </div>
+                    {il.projectedDayTotal > 0 && (
+                      <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                        Projected Day Total: {il.projectedDayTotal} pcs
+                      </div>
+                    )}
+                    {(il.stoppageAlert || il.speedDropAlert) && (
+                      <div style={{ fontSize: 11, color: isStop ? '#991B1B' : '#92400E', marginTop: 3 }}>
+                        {il.stoppageAlert || il.speedDropAlert}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </Space>
+        )}
+
+        {/* TAB 5: DELAYS */}
         {tab === 'delays' && (
           <Space direction="vertical" size={14} style={{ width: '100%' }}>
             {/* Delayed Orders */}
@@ -653,13 +812,13 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
             <div><strong>Cutting Table:</strong> {selectedOrder.planningProfile?.cuttingTableName || 'Not assigned'}</div>
             <div><strong>SMV:</strong> {selectedOrder.planningProfile?.totalSmv || 0} min</div>
             <Typography.Text type="secondary" style={{ fontSize: 11.5, paddingTop: 4 }}>
-              View-only mobile mode. Tap Desktop in the top bar to edit.
+              View-only mobile summary mode.
             </Typography.Text>
           </Space>
         )}
       </Modal>
 
-      {/* Fixed 4-Tab Bottom Navigation Bar */}
+      {/* Fixed 5-Tab Bottom Navigation Bar */}
       <div
         style={{
           position: 'fixed',
@@ -670,7 +829,7 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
           background: '#FFFFFF',
           borderTop: '1px solid #CBD5E1',
           display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
+          gridTemplateColumns: 'repeat(5, 1fr)',
           height: 60,
         }}
       >
@@ -678,6 +837,7 @@ export const MobileExecutivePage: React.FC<MobileExecutivePageProps> = ({
           { id: 'home', label: 'Home', icon: <HomeOutlined /> },
           { id: 'orders', label: 'Orders', icon: <ShoppingOutlined /> },
           { id: 'lines', label: 'Lines', icon: <AppstoreOutlined /> },
+          { id: 'actuals', label: 'Actuals', icon: <DashboardOutlined /> },
           { id: 'delays', label: 'Delays', icon: <WarningOutlined /> },
         ] as Array<{ id: MobileTab; label: string; icon: React.ReactNode }>).map((t) => {
           const active = tab === t.id;

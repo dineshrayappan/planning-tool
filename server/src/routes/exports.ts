@@ -58,7 +58,7 @@ router.post('/excel', requireAuth, async (req, res) => {
 
     const sheetName = title.replace(/[:\\/?*\[\]]/g, ' ').trim().slice(0, 31) || 'Report';
     const ws = wb.addWorksheet(sheetName, {
-      views: [{ state: 'frozen', ySplit: 4 }],
+      views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
       pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
     });
 
@@ -109,13 +109,16 @@ router.post('/excel', requireAuth, async (req, res) => {
     });
 
     const thinBorder: Partial<ExcelJS.Borders> = {
-      top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-      left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-      right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
     };
 
-    // Data rows
+    // Enable Excel AutoFilter on header row
+    ws.autoFilter = `A4:${lastColLetter}4`;
+
+    // Data rows with comfortable dynamic height for wrapped text
     rows.forEach((r, rIdx) => {
       const er = ws.getRow(5 + rIdx);
       const isAlt = rIdx % 2 === 1;
@@ -124,18 +127,24 @@ router.post('/excel', requireAuth, async (req, res) => {
         pattern: 'solid',
         fgColor: { argb: isAlt ? 'FFF8FAFC' : 'FFFFFFFF' },
       };
+      let maxLines = 1;
       columns.forEach((col, cIdx) => {
         const raw = r[cIdx];
         const cell = er.getCell(cIdx + 1);
         cell.value = raw === null || raw === undefined ? '' : raw;
-        cell.font = { size: 9.5, color: { argb: 'FF0F172A' } };
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
         cell.fill = fill;
         cell.border = thinBorder;
         cell.alignment = { vertical: 'middle', horizontal: col.align || 'left', wrapText: true };
         if (typeof raw === 'number') {
           cell.numFmt = Number.isInteger(raw) ? '#,##0' : '#,##0.00';
+        } else if (typeof raw === 'string') {
+          const w = col.width || 16;
+          const estLines = Math.ceil(raw.length / Math.max(8, w - 2));
+          if (estLines > maxLines) maxLines = estLines;
         }
       });
+      er.height = Math.max(22, Math.min(60, maxLines * 14 + 8));
     });
 
     // Optional Totals Row
@@ -161,13 +170,9 @@ router.post('/excel', requireAuth, async (req, res) => {
       });
     }
 
-    // Auto-fit column widths nicely
+    // Auto-fit column widths with generous padding so text never looks cramped
     columns.forEach((col, i) => {
       let maxLen = col.header.length;
-      if (col.width) {
-        ws.getColumn(i + 1).width = col.width;
-        return;
-      }
       for (const r of rows.slice(0, 200)) {
         const txt = formatCellText(r[i]);
         if (txt.length > maxLen) maxLen = txt.length;
@@ -175,7 +180,8 @@ router.post('/excel', requireAuth, async (req, res) => {
       if (totalsRow && totalsRow[i] !== undefined) {
         maxLen = Math.max(maxLen, formatCellText(totalsRow[i]).length);
       }
-      ws.getColumn(i + 1).width = Math.min(40, Math.max(10, Math.round(maxLen * 1.15) + 2));
+      const computed = Math.min(44, Math.max(11, Math.round(maxLen * 1.15) + 3));
+      ws.getColumn(i + 1).width = col.width ? Math.max(col.width + 3, computed > col.width + 10 ? col.width + 10 : computed) : computed;
     });
 
     const outName = sanitizeFileName(fileName, 'xlsx');

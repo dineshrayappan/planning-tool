@@ -556,21 +556,15 @@ export const PlanningManagementPage: React.FC = () => {
     message.success(`Generated ${rows.length}-day sewing schedule (${sewDailyCapacity} pcs/day).`);
   };
 
-  // Auto-calculate VAP / Embroidery / Wash lead days from Custom T&A stages
-  const vapLeadDays = useMemo(() => {
-    if (!hasCustomTna || customTnaStages.length === 0) return 0;
-    return customTnaStages.reduce((sum, st) => {
-      if (st.sentDate && st.plannedReceiveDate) {
-        const t1 = new Date(`${st.sentDate}T00:00:00Z`).getTime();
-        const t2 = new Date(`${st.plannedReceiveDate}T00:00:00Z`).getTime();
-        const diff = Math.max(0, Math.round((t2 - t1) / 86400000));
-        return sum + (diff || 2);
-      }
-      return sum + 2;
-    }, 0);
+  // ESSTEE Cutting Buffer Rule: 20 working days if WAP/Embroidery/Print present, else 5 working days
+  const hasWapStage = useMemo(() => {
+    if (!hasCustomTna || customTnaStages.length === 0) return false;
+    const vapRx = /wap|vap|print|embroid|appliqu|foil|sequin|sublim/i;
+    return customTnaStages.some((st) => vapRx.test(String(st.stageName || '')));
   }, [hasCustomTna, customTnaStages]);
 
-  const effectiveCuttingBuffer = Math.max(0, Number(cuttingBufferDays) || 0) + vapLeadDays;
+  const vapLeadDays = hasWapStage ? 20 : 5;
+  const effectiveCuttingBuffer = vapLeadDays;
 
   // Shared helper: compute backward cutting schedule from sewing start date
   const buildBackwardCutting = (sewingStart: string) => {

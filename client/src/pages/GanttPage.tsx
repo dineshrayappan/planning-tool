@@ -884,11 +884,11 @@ export const GanttPage: React.FC = () => {
 
             <Divider style={{ margin: '2px 0' }} />
 
-            {/* 4M Readiness Checklist */}
+            {/* 3M Readiness Checklist */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                 <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  4M Readiness Check
+                  3M Readiness Check
                 </span>
                 <StatusBadge status={selectedPlan.readiness?.overallStatus} />
               </div>
@@ -897,7 +897,6 @@ export const GanttPage: React.FC = () => {
                   ['Manpower', selectedPlan.readiness?.manpower],
                   ['Machine', selectedPlan.readiness?.machine],
                   ['Material', selectedPlan.readiness?.material],
-                  ['Method', selectedPlan.readiness?.method],
                 ].map(([label, obj]: any) => (
                   <div
                     key={label}

@@ -1766,19 +1766,13 @@ router.post(
       );
 
       if (!hasCutActuals) {
-        // Compute VAP / Embroidery lead days if order has Custom T&A stages
-        const vapDays =
-          existingProfile?.hasCustomTna && Array.isArray(existingProfile.customTnaStages)
-            ? existingProfile.customTnaStages.reduce((sum: number, st: any) => {
-                if (st.sentDate && st.plannedReceiveDate) {
-                  const t1 = new Date(`${st.sentDate}T00:00:00Z`).getTime();
-                  const t2 = new Date(`${st.plannedReceiveDate}T00:00:00Z`).getTime();
-                  return sum + (Math.max(0, Math.round((t2 - t1) / 86400000)) || 2);
-                }
-                return sum + 2;
-              }, 0)
-            : 0;
-        const totalBuffer = 2 + vapDays;
+        // ESSTEE Cutting Buffer Rule: 20 working days if WAP/Embroidery/Print present, else 5 working days
+        const vapRx = /wap|vap|print|embroid|appliqu|foil|sequin|sublim/i;
+        const hasWap =
+          existingProfile?.hasCustomTna &&
+          Array.isArray(existingProfile.customTnaStages) &&
+          existingProfile.customTnaStages.some((st: any) => vapRx.test(String(st.stageName || '')));
+        const totalBuffer = hasWap ? 20 : 5;
 
         // Subtract working days (skipping Sundays) from cleanStart
         const cDt = new Date(`${cleanStart}T00:00:00Z`);
@@ -3348,5 +3342,160 @@ router.post('/line-plan/export-live', requireAuth, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+// Round-trip Import: upload an edited UNIT - 1 (LINE PLAN) Excel workbook and auto-update sewing schedules
+router.post(
+  '/line-plan/import-live',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  upload.single('file'),
+  async (req, res) => {
+    try {
+      if (!req.file?.buffer) {
+        res.status(400).json({ error: 'Please upload an Excel (.xlsx) file.' });
+        return;
+      }
+
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(req.file.buffer as any);
+      const ws = wb.worksheets[0];
+      if (!ws) {
+        res.status(400).json({ error: 'No worksheet found inside uploaded Excel file.' });
+        return;
+      }
+
+      // Parse base year from optional query/body (defaults to current year or inferred from filename)
+      const baseYearRaw = Number(req.body?.baseYear) || new Date().getUTCFullYear();
+      const lastMonth = { val: null as number | null };
+
+      // Detect line columns from Row 1 (each line block is 4 cols: IO.NO, STYLE NO, ORDER QTY, PLAN QTY)
+      const lineBlocks: Array<{ colStart: number; label: string }> = [];
+      const row1 = ws.getRow(1);
+      const maxCol = Math.min(ws.columnCount, 130);
+      for (let c = 2; c <= maxCol; c += 4) {
+        const hdr = String(row1.getCell(c).value || '').trim();
+        if (!hdr || hdr.toUpperCase() === 'TOTAL') break;
+        lineBlocks.push({ colStart: c, label: hdr });
+      }
+      if (lineBlocks.length === 0) {
+        res.status(400).json({ error: 'Could not find line headers in Row 1 (export the Line Plan sheet first, edit it, and re-upload).' });
+        return;
+      }
+
+      // Collect edited (orderNo -> dateIso -> planQty)
+      const editsByOrder = new Map<string, Map<string, number>>();
+      let totalCells = 0;
+
+      for (let r = 3; r <= ws.rowCount; r++) {
+        const row = ws.getRow(r);
+        const dateRaw = row.getCell(1).value;
+        const dateLabel = String(dateRaw || '').trim().toUpperCase();
+        if (!dateLabel || dateLabel === 'TOTAL' || dateLabel.includes('SUNDAY') || dateLabel.includes('HOLIDAY')) {
+          continue;
+        }
+        const dateIso = parseLinePlanDate(dateRaw, baseYearRaw, lastMonth);
+        if (!dateIso) continue;
+
+        for (const blk of lineBlocks) {
+          const ioVal = String(row.getCell(blk.colStart).value || '').trim().toUpperCase();
+          if (!ioVal) continue;
+          const rawQty = row.getCell(blk.colStart + 3).value;
+          const qtyNum =
+            typeof rawQty === 'object' && rawQty !== null && 'result' in rawQty
+              ? Number((rawQty as any).result)
+              : Number(rawQty);
+          if (!Number.isFinite(qtyNum) || qtyNum < 0) continue;
+
+          if (!editsByOrder.has(ioVal)) editsByOrder.set(ioVal, new Map<string, number>());
+          editsByOrder.get(ioVal)!.set(dateIso, Math.round(qtyNum));
+          totalCells += 1;
+        }
+      }
+
+      let updatedOrders = 0;
+      const skippedOrders: string[] = [];
+
+      for (const [ioNo, dateQtyMap] of editsByOrder.entries()) {
+        const order = await Order.findOne({ internalOrderNo: ioNo, ...tenantScope(req) });
+        if (!order) {
+          skippedOrders.push(ioNo);
+          continue;
+        }
+        const profile = await OrderPlanningProfile.findOne({ orderId: order._id });
+        if (!profile?.sewingPlan) {
+          skippedOrders.push(ioNo);
+          continue;
+        }
+
+        const existingMap = new Map<string, { actualQty: number }>();
+        for (const sr of profile.sewingPlan.schedule || []) {
+          if (sr?.date) {
+            existingMap.set(String(sr.date).slice(0, 10), { actualQty: Number(sr.actualQty) || 0 });
+          }
+        }
+
+        const nextSchedule: Array<{ date: string; targetQty: number; actualQty: number; balance: number }> = [];
+        for (const [dIso, qty] of dateQtyMap.entries()) {
+          if (qty <= 0) continue;
+          const act = existingMap.get(dIso)?.actualQty || 0;
+          nextSchedule.push({
+            date: dIso,
+            targetQty: qty,
+            actualQty: act,
+            balance: Math.max(0, qty - act),
+          });
+        }
+        nextSchedule.sort((a, b) => a.date.localeCompare(b.date));
+        if (nextSchedule.length === 0) continue;
+
+        const totalScheduledQty = nextSchedule.reduce((s, x) => s + x.targetQty, 0);
+        const nextStart = nextSchedule[0].date;
+        const nextEnd = nextSchedule[nextSchedule.length - 1].date;
+
+        profile.sewingPlan.schedule = nextSchedule;
+        profile.sewingPlan.plannedStartDate = nextStart;
+        profile.sewingPlan.plannedEndDate = nextEnd;
+        profile.sewingPlan.workingDays = nextSchedule.length;
+        profile.sewingPlan.estimatedDays = nextSchedule.length;
+        profile.sewingPlan.savedAt = new Date();
+        profile.sewingPlan.savedBy = req.user!.name;
+        if (totalScheduledQty > 0) {
+          profile.totalQuantity = totalScheduledQty;
+          order.totalQuantity = totalScheduledQty;
+          await order.save();
+        }
+        profile.markModified('sewingPlan');
+        await profile.save();
+
+        const latestPv = await PlanVersion.findOne({ planId: `PLAN-${order.internalOrderNo}` }).sort({ versionNumber: -1 });
+        if (latestPv && latestPv.status !== 'Locked' && latestPv.sewingPlan) {
+          latestPv.sewingPlan.startDate = nextStart;
+          latestPv.sewingPlan.endDate = nextEnd;
+          latestPv.sewingPlan.requiredDays = nextSchedule.length;
+          const eff = latestPv.snapshot?.plannedEfficiency ?? 0.6;
+          latestPv.sewingPlan.dailyTargets = nextSchedule.map((sr, idx) => ({
+            date: sr.date,
+            dayIndex: idx + 1,
+            efficiency: eff,
+            targetQty: sr.targetQty,
+          }));
+          latestPv.markModified('sewingPlan');
+          await latestPv.save();
+        }
+
+        updatedOrders += 1;
+      }
+
+      res.json({
+        ok: true,
+        updatedOrders,
+        updatedCells: totalCells,
+        skippedOrders,
+      });
+    } catch (err: any) {
+      res.status(400).json({ error: err.message || 'Could not import Excel file.' });
+    }
+  }
+);
 
 export default router;

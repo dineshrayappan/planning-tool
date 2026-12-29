@@ -19,7 +19,7 @@ export const ReportsPage: React.FC = () => {
         <Col xs={24} md={12}>
           <Card title="Order-wise Production Plan & Delivery Risk" className="stat-card">
             <Typography.Paragraph type="secondary">
-              Includes order schedule, assigned sewing line, start & forecast completion dates, shipment buffer, 4M readiness status and plan version.
+              Includes order schedule, assigned sewing line, start & forecast completion dates, shipment buffer, 3M readiness status and plan version.
             </Typography.Paragraph>
             <Space>
               <Button
