@@ -265,7 +265,7 @@ export const OrdersPage: React.FC = () => {
   const confirmExtractedOrders = async () => {
     if (!extractedPreview) return;
     for (const o of extractedPreview) {
-      await api.post('/orders', { ...o, factoryId: selectedFactoryId || factories[0]?._id, status: 'Draft Review' });
+      await api.post('/orders', { ...o, factoryId: selectedFactoryId || factories[0]?._id, status: 'In Planning' });
     }
     message.success('Uploaded PO order(s) saved for review');
     setExtractedPreview(null);
@@ -280,7 +280,7 @@ export const OrdersPage: React.FC = () => {
         <div>
           <h2>Orders & PO Upload</h2>
           <Typography.Text type="secondary">
-            Enter orders manually or upload buyer Excel POs. Only approved orders move to planning.
+            Enter orders manually or upload buyer Excel POs. All orders move directly to planning.
           </Typography.Text>
         </div>
         <Space wrap>
@@ -473,17 +473,6 @@ export const OrdersPage: React.FC = () => {
                       Delete
                     </Button>
                   </Popconfirm>
-                  {r.status === 'Draft Review' && canApprove ? (
-                    <Popconfirm
-                      title="Approve this order for production planning?"
-                      onConfirm={() => approveMutation.mutate(r._id)}
-                      okText="Approve"
-                    >
-                      <Button type="primary" size="small" icon={<CheckOutlined />}>
-                        Approve
-                      </Button>
-                    </Popconfirm>
-                  ) : null}
                 </Space>
               ),
             },
@@ -605,7 +594,7 @@ export const OrdersPage: React.FC = () => {
           setEditingOrder(null);
         }}
         onOk={() => form.submit()}
-        okText={editingOrder ? 'Save Changes' : 'Save as Draft Review'}
+        okText={editingOrder ? 'Save Changes' : 'Save Order'}
         confirmLoading={createMutation.isPending}
         width={780}
       >
@@ -1005,7 +994,7 @@ export const OrdersPage: React.FC = () => {
         <Alert
           type="info"
           showIcon
-          message="Please verify quantities, colours and dates before saving. Saved orders remain in 'Draft Review' until approved."
+          message="Please verify quantities, colours and dates before saving."
           style={{ marginBottom: 14 }}
         />
         <Table

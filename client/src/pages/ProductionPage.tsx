@@ -833,11 +833,11 @@ export const ProductionPage: React.FC = () => {
             { title: 'Line', dataIndex: 'sewingLineName', width: 135, render: (v: string) => v || 'Line' },
             { title: 'Planned Start', dataIndex: 'originalStartDate', width: 115, align: 'center' as const },
             {
-              title: 'Shifted',
+              title: 'Start Delay',
               dataIndex: 'lateStartDays',
-              width: 100,
+              width: 110,
               align: 'center' as const,
-              render: (v: number) => <strong style={{ color: '#991B1B' }}>+{v}d</strong>,
+              render: (v: number) => <strong style={{ color: '#991B1B' }}>+{v}d late</strong>,
             },
             { title: 'New End', dataIndex: 'endDate', width: 110, align: 'center' as const },
           ]}

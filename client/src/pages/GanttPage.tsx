@@ -918,34 +918,6 @@ export const GanttPage: React.FC = () => {
                 ))}
               </Space>
             </div>
-
-            {/* Action Buttons */}
-            {canControl && (
-              <Space style={{ width: '100%', paddingTop: 4 }} direction="vertical" size={6}>
-                {selectedPlan.status === 'Draft' && (
-                  <Popconfirm
-                    title="Approve this plan version?"
-                    onConfirm={() => approveMutation.mutate(selectedPlan._id)}
-                    okText="Approve"
-                  >
-                    <Button type="primary" block style={{ background: TEAL, borderColor: TEAL }} icon={<CheckOutlined />}>
-                      Approve Plan v{selectedPlan.versionNumber}
-                    </Button>
-                  </Popconfirm>
-                )}
-                {selectedPlan.status === 'Approved' && (
-                  <Popconfirm
-                    title="Lock this approved plan?"
-                    onConfirm={() => lockMutation.mutate(selectedPlan._id)}
-                    okText="Lock"
-                  >
-                    <Button type="primary" block style={{ background: TEAL, borderColor: TEAL }} icon={<LockOutlined />}>
-                      Lock Plan v{selectedPlan.versionNumber}
-                    </Button>
-                  </Popconfirm>
-                )}
-              </Space>
-            )}
           </Space>
         )}
       </Drawer>

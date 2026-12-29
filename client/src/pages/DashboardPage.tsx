@@ -12,6 +12,7 @@ import {
   Space,
   Progress,
   Tag,
+  Segmented,
   message,
   Popconfirm,
 } from 'antd';
@@ -26,6 +27,8 @@ import {
   ScissorOutlined,
   CalendarOutlined,
   RightOutlined,
+  DownOutlined,
+  UpOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -49,6 +52,8 @@ export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [seeding, setSeeding] = useState(false);
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [alertTypeFilter, setAlertTypeFilter] = useState<'all' | 'stoppage' | 'speed_drop' | 'late_start'>('all');
 
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard', selectedFactoryId],
@@ -87,7 +92,6 @@ export const DashboardPage: React.FC = () => {
     queryFn: async () => (await api.get('/iot/insights')).data,
   });
 
-  // Live metrics calculated directly from active Production Gantt, Cutting Board & T&A Tracker
   const liveStats = useMemo(() => {
     const bars: any[] = prodBoard?.scheduledBars || [];
     const lines: any[] = prodBoard?.lines || [];
@@ -96,9 +100,12 @@ export const DashboardPage: React.FC = () => {
     const onTimeBars = bars.filter((b) => b.status === 'on-time').length;
     const tightBars = bars.filter((b) => b.status === 'tight').length;
     const delayedBars = bars.filter((b) => b.status === 'delayed').length;
-    const totalPlannedQty = bars.reduce((s, b) => s + (Number(b.totalQuantity) || 0), 0);
+    const totalPlannedQty = bars.reduce((s, b) => s + (Number(barQty(b)) || 0), 0);
 
-    // Daily Planned Output Trend across all scheduled working days (next 14 active dates)
+    function barQty(b: any) {
+      return b?.totalQuantity;
+    }
+
     const dailyMap = new Map<string, number>();
     for (const bar of bars) {
       if (!bar.startDate || !bar.endDate) continue;
@@ -125,7 +132,6 @@ export const DashboardPage: React.FC = () => {
         planned,
       }));
 
-    // Cutting Board summary
     const cutTables: any[] = cutBoard?.tables || [];
     const cutBars: any[] = cutBoard?.scheduledBars || [];
     const tableSummary = cutTables.map((t: any) => {
@@ -144,7 +150,6 @@ export const DashboardPage: React.FC = () => {
       };
     });
 
-    // T&A Tracker breakdown
     let tnaReceived = 0;
     let tnaSent = 0;
     let tnaPending = 0;
@@ -178,7 +183,6 @@ export const DashboardPage: React.FC = () => {
       { name: 'Delayed', count: tnaDelayed, color: '#E11D48' },
     ];
 
-    // Live line load summary fallback (ensures table always shows real active lines even before Actuals!)
     const lineSummaryRows = lines.map((ln: any) => {
       const lb = bars.filter((b) => String(b.sewingLineId) === String(ln._id));
       const qty = lb.reduce((s, b) => s + (Number(b.totalQuantity) || 0), 0);
@@ -235,6 +239,45 @@ export const DashboardPage: React.FC = () => {
     }
   };
 
+  const stoppageCount = (iotInsights?.stoppageAlerts || []).length;
+  const speedDropCount = (iotInsights?.speedDropAlerts || []).length;
+  const lateStartCount = (iotInsights?.lateStartAlerts || []).length;
+  const totalIotAlerts = stoppageCount + speedDropCount + lateStartCount;
+
+  const iotAlertRows = useMemo(() => {
+    const all = [
+      ...(iotInsights?.stoppageAlerts || []).map((a: any, i: number) => ({
+        key: `stop-${i}`,
+        kind: 'stoppage',
+        type: 'Stoppage',
+        color: 'error',
+        detail: a.message,
+        target: '/actuals',
+        action: 'Live IoT',
+      })),
+      ...(iotInsights?.speedDropAlerts || []).map((a: any, i: number) => ({
+        key: `drop-${i}`,
+        kind: 'speed_drop',
+        type: 'Speed Drop',
+        color: 'warning',
+        detail: a.message,
+        target: '/actuals',
+        action: 'Live IoT',
+      })),
+      ...(iotInsights?.lateStartAlerts || []).map((a: any, i: number) => ({
+        key: `late-${i}`,
+        kind: 'late_start',
+        type: a.type === 'not_started' ? 'Not Started' : 'Start Delay',
+        color: 'error',
+        detail: a.message,
+        target: '/production',
+        action: 'Production',
+      })),
+    ];
+    if (alertTypeFilter === 'all') return all;
+    return all.filter((item) => item.kind === alertTypeFilter);
+  }, [iotInsights, alertTypeFilter]);
+
   if (isLoading) {
     return (
       <div style={{ textAlign: 'center', padding: 80 }}>
@@ -250,16 +293,16 @@ export const DashboardPage: React.FC = () => {
     liveStats.lineSummaryRows.length > 0 ? liveStats.lineSummaryRows : data?.lines?.summary || [];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Header */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* 1. Compact Header & Primary Actions */}
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
-          <h2>Dashboard</h2>
-          <Typography.Text type="secondary">
-            Live command view across Orders, Sewing Gantt, Cutting Board, T&amp;A Stages, and Floor IoT.
+          <h2 style={{ margin: 0 }}>Dashboard</h2>
+          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+            Live overview across Orders, Sewing Gantt, Cutting Board, T&amp;A Stages, and Floor IoT.
           </Typography.Text>
         </div>
-        <Space wrap>
+        <Space wrap size={8}>
           {user?.role === 'Admin' && (data?.orders?.total ?? 0) === 0 && (
             <Popconfirm
               title="Load 20-entry demo dataset into this database?"
@@ -284,78 +327,184 @@ export const DashboardPage: React.FC = () => {
         </Space>
       </div>
 
-      {/* Live Floor IoT Alerts */}
-      {(iotInsights?.stoppageAlerts?.length > 0 ||
-        iotInsights?.speedDropAlerts?.length > 0 ||
-        iotInsights?.lateStartAlerts?.length > 0) && (
-        <Card
-          className="stat-card"
-          size="small"
-          style={{ borderColor: '#FECDD3', background: '#FFF1F2' }}
-          title={
-            <Space>
-              <WarningOutlined style={{ color: '#E11D48' }} />
-              <span style={{ color: '#9F1239' }}>
-                Live Floor IoT Alerts (
-                {(iotInsights.stoppageAlerts?.length || 0) +
-                  (iotInsights.speedDropAlerts?.length || 0) +
-                  (iotInsights.lateStartAlerts?.length || 0)}
-                )
-              </span>
-            </Space>
-          }
-          extra={
-            <Button size="small" onClick={() => navigate('/actuals')}>
-              Open Live IoT
-            </Button>
-          }
+      {/* 2. Collapsible Live Floor IoT Alerts Dropdown (Closed by default; expands with internal scroll) */}
+      {totalIotAlerts > 0 && (
+        <div
+          style={{
+            border: '1px solid #FECDD3',
+            borderRadius: 12,
+            background: '#FFFFFF',
+            overflow: 'hidden',
+          }}
         >
-          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-            {(iotInsights.lateStartAlerts || []).map((a: any, i: number) => (
-              <Tag key={`d-late-${i}`} color="error" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
-                <strong>{a.type === 'not_started' ? 'NOT STARTED:' : 'LATE START:'}</strong> {a.message}
-              </Tag>
-            ))}
-            {(iotInsights.stoppageAlerts || []).map((a: any, i: number) => (
-              <Tag key={`d-stop-${i}`} color="error" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
-                <strong>STOPPAGE:</strong> {a.message}
-              </Tag>
-            ))}
-            {(iotInsights.speedDropAlerts || []).map((a: any, i: number) => (
-              <Tag key={`d-drop-${i}`} color="warning" style={{ whiteSpace: 'normal', padding: '2px 8px' }}>
-                <strong>SPEED DROP:</strong> {a.message}
-              </Tag>
-            ))}
-          </Space>
-        </Card>
+          <div
+            role="button"
+            tabIndex={0}
+            aria-expanded={alertsExpanded}
+            onClick={() => setAlertsExpanded((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setAlertsExpanded((v) => !v);
+              }
+            }}
+            style={{
+              padding: '10px 16px',
+              background: '#FFF1F2',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
+          >
+            <Space wrap size={8}>
+              <WarningOutlined style={{ color: '#E11D48', fontSize: 15 }} />
+              <strong style={{ color: '#9F1239', fontSize: 13.5 }}>
+                Live Floor IoT Alerts ({totalIotAlerts})
+              </strong>
+              {stoppageCount > 0 && (
+                <Tag color="error" style={{ margin: 0, borderRadius: 999 }}>
+                  {stoppageCount} Stoppage
+                </Tag>
+              )}
+              {speedDropCount > 0 && (
+                <Tag color="warning" style={{ margin: 0, borderRadius: 999 }}>
+                  {speedDropCount} Speed Drop
+                </Tag>
+              )}
+              {lateStartCount > 0 && (
+                <Tag color="magenta" style={{ margin: 0, borderRadius: 999 }}>
+                  {lateStartCount} Start Delay
+                </Tag>
+              )}
+            </Space>
+            <Space size={8} onClick={(e) => e.stopPropagation()}>
+              <Button size="small" onClick={() => navigate('/actuals')}>
+                Open Live IoT
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                style={{ color: '#9F1239', fontWeight: 600 }}
+                icon={alertsExpanded ? <UpOutlined /> : <DownOutlined />}
+                onClick={() => setAlertsExpanded((v) => !v)}
+              >
+                {alertsExpanded ? 'Hide' : 'Show'}
+              </Button>
+            </Space>
+          </div>
+
+          {alertsExpanded && (
+            <div style={{ borderTop: '1px solid #FECDD3', padding: '10px 14px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 8,
+                }}
+              >
+                <Segmented
+                  size="small"
+                  value={alertTypeFilter}
+                  onChange={(v) => setAlertTypeFilter(v as any)}
+                  options={[
+                    { value: 'all', label: `All (${totalIotAlerts})` },
+                    { value: 'stoppage', label: `Stoppage (${stoppageCount})` },
+                    { value: 'speed_drop', label: `Speed Drop (${speedDropCount})` },
+                    { value: 'late_start', label: `Start Delay (${lateStartCount})` },
+                  ]}
+                />
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Scroll inside box to view all alerts
+                </Typography.Text>
+              </div>
+              <Table
+                size="small"
+                bordered
+                sticky
+                pagination={false}
+                rowKey="key"
+                dataSource={iotAlertRows}
+                scroll={{ x: 640, y: 240 }}
+                columns={[
+                  {
+                    title: 'Type',
+                    dataIndex: 'type',
+                    width: 118,
+                    align: 'center' as const,
+                    render: (v: string, r: any) => (
+                      <Tag color={r.color} style={{ margin: 0, fontWeight: 600 }}>
+                        {v}
+                      </Tag>
+                    ),
+                  },
+                  {
+                    title: 'Alert Details',
+                    dataIndex: 'detail',
+                    render: (v: string) => <span style={{ fontSize: 12.5 }}>{v}</span>,
+                  },
+                  {
+                    title: 'Action',
+                    width: 105,
+                    align: 'center' as const,
+                    render: (_: any, r: any) => (
+                      <Button size="small" type="link" onClick={() => navigate(r.target)}>
+                        {r.action}
+                      </Button>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+          )}
+        </div>
       )}
 
-      {/* 4 Live Executive KPI Cards */}
-      <Row gutter={[16, 16]}>
+      {/* 3. Balanced 4-Column Executive KPI Row */}
+      <Row gutter={[12, 12]}>
         <Col xs={24} sm={12} lg={6}>
-          <Card className="stat-card" hoverable onClick={() => navigate('/orders')}>
+          <Card
+            className="stat-card"
+            hoverable
+            bodyStyle={{ padding: '14px 16px' }}
+            style={{ height: '100%' }}
+            onClick={() => navigate('/orders')}
+          >
             <Statistic
               title="Active Orders"
               value={data?.orders?.active ?? 0}
               suffix={`/ ${data?.orders?.total ?? 0}`}
               prefix={<ShoppingOutlined style={{ color: '#2563EB' }} />}
+              valueStyle={{ fontSize: 24, fontWeight: 700 }}
             />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Total qty: <strong>{(data?.orders?.totalQuantity ?? 0).toLocaleString()} pcs</strong> ({data?.orders?.draftReview ?? 0} draft)
+              Total qty: <strong>{(data?.orders?.totalQuantity ?? 0).toLocaleString()} pcs</strong>
             </Typography.Text>
           </Card>
         </Col>
 
         <Col xs={24} sm={12} lg={6}>
-          <Card className="stat-card" hoverable onClick={() => navigate('/production')}>
+          <Card
+            className="stat-card"
+            hoverable
+            bodyStyle={{ padding: '14px 16px' }}
+            style={{ height: '100%' }}
+            onClick={() => navigate('/production')}
+          >
             <Statistic
               title="Delivery Health (Gantt)"
               value={liveStats.onTimeBars}
               suffix={`/ ${liveStats.barsCount}`}
               prefix={<CheckCircleOutlined style={{ color: '#16A34A' }} />}
-              valueStyle={{ color: '#15803D' }}
+              valueStyle={{ fontSize: 24, fontWeight: 700, color: '#15803D' }}
             />
-            <Space size={10} style={{ marginTop: 4 }}>
+            <Space size={10} style={{ marginTop: 2 }}>
               <Typography.Text style={{ fontSize: 12, color: '#D97706' }}>
                 <WarningOutlined /> {liveStats.tightBars} Tight
               </Typography.Text>
@@ -367,30 +516,42 @@ export const DashboardPage: React.FC = () => {
         </Col>
 
         <Col xs={24} sm={12} lg={6}>
-          <Card className="stat-card" hoverable onClick={() => navigate('/production')}>
+          <Card
+            className="stat-card"
+            hoverable
+            bodyStyle={{ padding: '14px 16px' }}
+            style={{ height: '100%' }}
+            onClick={() => navigate('/production')}
+          >
             <Statistic
               title="Active Sewing Lines"
               value={liveStats.activeLinesCount}
               suffix={`/ ${liveStats.totalLines}`}
               prefix={<ScheduleOutlined style={{ color: '#0F4C5C' }} />}
-              valueStyle={{ color: '#0F4C5C' }}
+              valueStyle={{ fontSize: 24, fontWeight: 700, color: '#0F4C5C' }}
             />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              Planned: <strong>{liveStats.totalPlannedQty.toLocaleString()} pcs</strong> · Cutting: {liveStats.cutActiveTables}/{liveStats.cutTablesCount} tables
+              Planned: <strong>{liveStats.totalPlannedQty.toLocaleString()} pcs</strong> · Cut: {liveStats.cutActiveTables}/{liveStats.cutTablesCount}
             </Typography.Text>
           </Card>
         </Col>
 
         <Col xs={24} sm={12} lg={6}>
-          <Card className="stat-card" hoverable onClick={() => navigate('/ta-calendar')}>
+          <Card
+            className="stat-card"
+            hoverable
+            bodyStyle={{ padding: '14px 16px' }}
+            style={{ height: '100%' }}
+            onClick={() => navigate('/ta-calendar')}
+          >
             <Statistic
               title="T&A Stages Tracked"
               value={liveStats.tnaReceived}
               suffix={`/ ${liveStats.tnaTotal}`}
               prefix={<CalendarOutlined style={{ color: '#7C3AED' }} />}
-              valueStyle={{ color: '#5B21B6' }}
+              valueStyle={{ fontSize: 24, fontWeight: 700, color: '#5B21B6' }}
             />
-            <Space size={10} style={{ marginTop: 4 }}>
+            <Space size={10} style={{ marginTop: 2 }}>
               <Typography.Text style={{ fontSize: 12, color: '#2563EB' }}>
                 {liveStats.tnaSent} In Progress
               </Typography.Text>
@@ -402,11 +563,14 @@ export const DashboardPage: React.FC = () => {
         </Col>
       </Row>
 
-      {/* Live Charts Row */}
-      <Row gutter={[16, 16]}>
+      {/* 4. Equal-Height Primary Analytics Charts */}
+      <Row gutter={[12, 12]}>
         <Col xs={24} lg={15}>
           <Card
             className="stat-card"
+            size="small"
+            style={{ height: '100%' }}
+            bodyStyle={{ padding: '12px 14px' }}
             title={hasActualTrend ? 'Planned vs Actual Sewing Output' : 'Daily Planned Sewing Output (Live Gantt)'}
             extra={
               <Button size="small" type="link" onClick={() => navigate('/production')}>
@@ -415,9 +579,9 @@ export const DashboardPage: React.FC = () => {
             }
           >
             {trendData.length === 0 ? (
-              <Empty description="No sewing plans scheduled yet. Open Planning Management to schedule orders." />
+              <Empty description="No sewing plans scheduled yet." />
             ) : (
-              <ResponsiveContainer width="100%" height={265}>
+              <ResponsiveContainer width="100%" height={240}>
                 <BarChart data={trendData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                   <XAxis dataKey="date" tick={{ fontSize: 11 }} />
@@ -437,6 +601,9 @@ export const DashboardPage: React.FC = () => {
         <Col xs={24} lg={9}>
           <Card
             className="stat-card"
+            size="small"
+            style={{ height: '100%' }}
+            bodyStyle={{ padding: '12px 14px' }}
             title="T&A Stage Health Breakdown"
             extra={
               <Button size="small" type="link" onClick={() => navigate('/ta-calendar')}>
@@ -447,11 +614,11 @@ export const DashboardPage: React.FC = () => {
             {liveStats.tnaTotal === 0 ? (
               <Empty description="No custom T&A stages tracked yet." />
             ) : (
-              <ResponsiveContainer width="100%" height={265}>
-                <BarChart data={liveStats.tnaChart} layout="vertical" margin={{ left: 12, right: 16 }}>
+              <ResponsiveContainer width="100%" height={240}>
+                <BarChart data={liveStats.tnaChart} layout="vertical" margin={{ left: 10, right: 16 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                   <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
-                  <YAxis type="category" dataKey="name" width={85} tick={{ fontSize: 12 }} />
+                  <YAxis type="category" dataKey="name" width={82} tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Bar dataKey="count" name="Stages" radius={[0, 4, 4, 0]}>
                     {liveStats.tnaChart.map((entry, idx) => (
@@ -465,43 +632,21 @@ export const DashboardPage: React.FC = () => {
         </Col>
       </Row>
 
-      {/* Cutting Board + Delayed T&A Stages */}
-      <Row gutter={[16, 16]}>
-        <Col xs={24} lg={11}>
-          <Card
-            className="stat-card"
-            title={`Cutting Board Load (${liveStats.cutOrdersCount} orders across ${liveStats.cutTablesCount} tables)`}
-            extra={
-              <Button size="small" type="link" onClick={() => navigate('/cutting-board')}>
-                View Board <RightOutlined />
-              </Button>
-            }
-          >
-            <Table
-              size="small"
-              pagination={false}
-              rowKey="key"
-              dataSource={liveStats.tableSummary}
-              locale={{ emptyText: 'No cutting tables configured.' }}
-              columns={[
-                { title: 'Table', dataIndex: 'resourceId', width: 70, render: (v: string) => <Tag color="cyan" style={{ margin: 0 }}>{v}</Tag> },
-                { title: 'Name', dataIndex: 'name', ellipsis: true },
-                { title: 'Orders', dataIndex: 'orders', width: 65, align: 'center' as const, render: (v: number) => <strong>{v}</strong> },
-                { title: 'Qty', dataIndex: 'qty', width: 85, align: 'right' as const, render: (v: number) => v.toLocaleString() },
-                { title: 'Window', dataIndex: 'window', width: 115, render: (v: string) => <span style={{ fontSize: 11.5 }}>{v}</span> },
-              ]}
-            />
-          </Card>
-        </Col>
-
+      {/* 5. Bounded Side-by-Side Operational Panels (Fixed Height — Internal Scroll Only!) */}
+      <Row gutter={[12, 12]}>
         <Col xs={24} lg={13}>
           <Card
             className="stat-card"
+            size="small"
+            style={{ height: '100%' }}
+            bodyStyle={{ padding: 0 }}
             title={
-              <Space>
+              <Space size={8}>
                 <span>Attention Required — Delayed T&amp;A Stages</span>
                 {liveStats.delayedStages.length > 0 && (
-                  <Tag color="error" style={{ margin: 0 }}>{liveStats.delayedStages.length}</Tag>
+                  <Tag color="error" style={{ margin: 0, borderRadius: 999 }}>
+                    {liveStats.delayedStages.length}
+                  </Tag>
                 )}
               </Space>
             }
@@ -513,35 +658,137 @@ export const DashboardPage: React.FC = () => {
           >
             <Table
               size="small"
+              sticky
               pagination={false}
               rowKey="key"
               dataSource={liveStats.delayedStages}
+              scroll={{ x: 600, y: 235 }}
               locale={{ emptyText: 'All vendor & process T&A stages are on track!' }}
               columns={[
-                { title: 'Order', dataIndex: 'orderNo', width: 120, render: (v: string) => <strong>{v}</strong> },
-                { title: 'Style', dataIndex: 'styleNo', width: 95 },
-                { title: 'Stage', dataIndex: 'stageName', width: 120 },
-                { title: 'Due', dataIndex: 'plannedDate', width: 95 },
-                { title: 'Next Date', dataIndex: 'rescheduledDate', width: 95, render: (v: string) => <strong style={{ color: '#DC2626' }}>{v}</strong> },
-                { title: 'Status', dataIndex: 'status', width: 105, render: (s: string) => <StatusBadge status={s} /> },
+                { title: 'Order', dataIndex: 'orderNo', width: 118, render: (v: string) => <strong>{v}</strong> },
+                { title: 'Style', dataIndex: 'styleNo', width: 92 },
+                { title: 'Stage', dataIndex: 'stageName', width: 120, ellipsis: true },
+                { title: 'Due', dataIndex: 'plannedDate', width: 92, align: 'center' as const },
+                {
+                  title: 'Next Date',
+                  dataIndex: 'rescheduledDate',
+                  width: 92,
+                  align: 'center' as const,
+                  render: (v: string) => <strong style={{ color: '#DC2626' }}>{v}</strong>,
+                },
+                {
+                  title: 'Status',
+                  dataIndex: 'status',
+                  width: 102,
+                  align: 'center' as const,
+                  render: (s: string) => <StatusBadge status={s} />,
+                },
+              ]}
+            />
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={11}>
+          <Card
+            className="stat-card"
+            size="small"
+            style={{ height: '100%' }}
+            bodyStyle={{ padding: 0 }}
+            title={`Cutting Board Load (${liveStats.cutOrdersCount} orders / ${liveStats.cutTablesCount} tables)`}
+            extra={
+              <Button size="small" type="link" onClick={() => navigate('/cutting-board')}>
+                View Board <RightOutlined />
+              </Button>
+            }
+          >
+            <Table
+              size="small"
+              sticky
+              pagination={false}
+              rowKey="key"
+              dataSource={liveStats.tableSummary}
+              scroll={{ x: 430, y: 235 }}
+              locale={{ emptyText: 'No cutting tables configured.' }}
+              columns={[
+                {
+                  title: 'Table',
+                  dataIndex: 'resourceId',
+                  width: 72,
+                  render: (v: string) => <Tag color="cyan" style={{ margin: 0 }}>{v}</Tag>,
+                },
+                { title: 'Name', dataIndex: 'name', ellipsis: true },
+                { title: 'Orders', dataIndex: 'orders', width: 65, align: 'center' as const, render: (v: number) => <strong>{v}</strong> },
+                { title: 'Qty', dataIndex: 'qty', width: 85, align: 'right' as const, render: (v: number) => v.toLocaleString() },
+                { title: 'Window', dataIndex: 'window', width: 112, align: 'center' as const, render: (v: string) => <span style={{ fontSize: 11.5 }}>{v}</span> },
               ]}
             />
           </Card>
         </Col>
       </Row>
 
-      {/* Action Needed Today Feed */}
+      {/* 6. Bounded Sewing Line Summary & Utilisation */}
+      <Card
+        size="small"
+        title={`Sewing Line Summary & Utilisation (${lineRows.length} lines)`}
+        className="stat-card"
+        bodyStyle={{ padding: 0 }}
+        extra={
+          <Button size="small" type="link" onClick={() => navigate('/production')}>
+            Open Production Gantt <RightOutlined />
+          </Button>
+        }
+      >
+        <Table
+          size="small"
+          sticky
+          pagination={false}
+          rowKey="lineCode"
+          dataSource={lineRows}
+          scroll={{ x: 820, y: 280 }}
+          columns={[
+            { title: 'Line Code', dataIndex: 'lineCode', width: 120, render: (v: string) => <strong>{v}</strong> },
+            { title: 'Line Name', dataIndex: 'name' },
+            { title: 'Status', dataIndex: 'status', width: 96, render: (s) => <StatusBadge status={s} /> },
+            { title: 'Window', dataIndex: 'window', width: 128 },
+            { title: 'Orders', dataIndex: 'assignedOrders', width: 76, align: 'center' as const },
+            {
+              title: 'Planned Qty',
+              dataIndex: 'totalQty',
+              width: 110,
+              align: 'right' as const,
+              render: (v: number) => (v > 0 ? <strong>{v.toLocaleString()}</strong> : '—'),
+            },
+            { title: 'Std. Eff', dataIndex: 'standardEfficiency', width: 84, align: 'center' as const, render: (v) => `${v}%` },
+            {
+              title: 'Utilisation %',
+              dataIndex: 'utilisationPct',
+              width: 190,
+              render: (v: number) => (
+                <Progress
+                  percent={Math.min(100, v)}
+                  format={() => `${v}%`}
+                  status={v > 100 ? 'exception' : v > 85 ? 'active' : 'normal'}
+                  strokeColor={v > 100 ? '#DC2626' : v > 85 ? '#D97706' : '#0F4C5C'}
+                />
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      {/* 7. Bounded Action Needed Today Feed (scrolls internally instead of stretching page) */}
       {(data?.actionFeed || []).length > 0 && (
         <Card
+          size="small"
           title={
-            <Space>
+            <Space size={8}>
               <WarningOutlined style={{ color: '#E11D48' }} />
               <span>Action Needed Today</span>
               <Tag color="error" style={{ borderRadius: 999, margin: 0 }}>{data.actionFeed.length}</Tag>
             </Space>
           }
           className="stat-card"
-          bodyStyle={{ padding: '12px 18px' }}
+          bodyStyle={{ padding: '10px 14px', maxHeight: 230, overflowY: 'auto' }}
         >
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
             {data.actionFeed.map((item: any, idx: number) => (
@@ -569,52 +816,6 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
       )}
-
-      {/* Full Sewing Line Summary & Utilisation */}
-      <Card
-        title={`Sewing Line Summary & Utilisation (${lineRows.length} lines)`}
-        className="stat-card"
-        extra={
-          <Button size="small" type="link" onClick={() => navigate('/production')}>
-            Open Production Gantt <RightOutlined />
-          </Button>
-        }
-      >
-        <Table
-          size="small"
-          pagination={false}
-          rowKey="lineCode"
-          dataSource={lineRows}
-          columns={[
-            { title: 'Line Code', dataIndex: 'lineCode', width: 120, render: (v: string) => <strong>{v}</strong> },
-            { title: 'Line Name', dataIndex: 'name' },
-            { title: 'Status', dataIndex: 'status', width: 100, render: (s) => <StatusBadge status={s} /> },
-            { title: 'Window', dataIndex: 'window', width: 130 },
-            { title: 'Orders', dataIndex: 'assignedOrders', width: 80, align: 'center' as const },
-            {
-              title: 'Planned Qty',
-              dataIndex: 'totalQty',
-              width: 110,
-              align: 'right' as const,
-              render: (v: number) => (v > 0 ? <strong>{v.toLocaleString()}</strong> : '—'),
-            },
-            { title: 'Std. Eff', dataIndex: 'standardEfficiency', width: 85, align: 'center' as const, render: (v) => `${v}%` },
-            {
-              title: 'Utilisation %',
-              dataIndex: 'utilisationPct',
-              width: 200,
-              render: (v: number) => (
-                <Progress
-                  percent={Math.min(100, v)}
-                  format={() => `${v}%`}
-                  status={v > 100 ? 'exception' : v > 85 ? 'active' : 'normal'}
-                  strokeColor={v > 100 ? '#DC2626' : v > 85 ? '#D97706' : '#0F4C5C'}
-                />
-              ),
-            },
-          ]}
-        />
-      </Card>
     </div>
   );
 };

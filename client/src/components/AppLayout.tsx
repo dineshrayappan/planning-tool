@@ -76,31 +76,33 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   ];
 
   return (
-    <Layout style={{ minHeight: '100vh', background: '#F8FAFC' }}>
+    <Layout style={{ minHeight: '100vh', background: '#F3F5F8' }}>
       {/* Clean Hover-Expand Left Sidebar (closed by default, opens on mouse hover) */}
       <Sider
-        width={228}
-        collapsedWidth={64}
+        width={236}
+        collapsedWidth={68}
         collapsed={!navHovered}
         trigger={null}
         onMouseEnter={() => setNavHovered(true)}
         onMouseLeave={() => setNavHovered(false)}
         style={{
           background: '#FFFFFF',
-          borderRight: '1px solid #E2E8F0',
+          borderRight: 0,
+          boxShadow: '2px 0 16px rgba(15, 23, 42, 0.04)',
           position: 'sticky',
           top: 0,
           height: '100vh',
           overflowY: 'auto',
           overflowX: 'hidden',
-          transition: 'all 0.18s ease',
+          transition: 'all 0.2s cubic-bezier(0.22, 1, 0.36, 1)',
+          zIndex: 60,
         }}
       >
         <div
           onClick={() => navigate('/')}
           style={{
-            padding: '18px 16px',
-            borderBottom: '1px solid #EDF2F7',
+            padding: '16px 16px',
+            borderBottom: '1px solid #F1F5F9',
             display: 'flex',
             alignItems: 'center',
             gap: 12,
@@ -109,18 +111,19 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         >
           <div
             style={{
-              width: 34,
-              height: 34,
-              borderRadius: 9,
-              background: '#3B82F6',
+              width: 36,
+              height: 36,
+              borderRadius: 11,
+              background: 'linear-gradient(135deg, #0F4C5C 0%, #197187 100%)',
               color: '#FFFFFF',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontWeight: 600,
-              fontSize: 14,
+              fontWeight: 800,
+              fontSize: 13.5,
               flexShrink: 0,
               letterSpacing: '0.02em',
+              boxShadow: '0 4px 10px rgba(15, 76, 92, 0.25)',
             }}
           >
             SP
@@ -156,14 +159,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
         />
       </Sider>
 
-      <Layout style={{ background: '#F8FAFC' }}>
+      <Layout style={{ background: '#F3F5F8' }}>
         <Header
           style={{
-            background: '#FFFFFF',
-            borderBottom: '1px solid #E2E8F0',
+            background: 'rgba(255, 255, 255, 0.92)',
+            backdropFilter: 'blur(10px)',
+            borderBottom: 0,
+            boxShadow: '0 2px 14px rgba(15, 23, 42, 0.04)',
             padding: '0 24px',
-            height: 60,
-            lineHeight: '60px',
+            height: 64,
+            lineHeight: '64px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',

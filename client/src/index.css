@@ -4,115 +4,243 @@
 
 body {
   margin: 0;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
+  line-height: 1.5;
   color: #0F172A;
-  background-color: #F8FAFC;
+  background-color: #F3F5F8;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
+/* Smooth Modern Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Clean Page Header Typography */
 .page-header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 14px;
+  align-items: center;
+  margin-bottom: 16px;
   flex-wrap: wrap;
   gap: 12px;
 }
 
 .page-header h2 {
-  margin: 0 0 4px 0;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  margin: 0 0 2px 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
   color: #0F172A;
 }
 
-.stat-card {
-  border-radius: 12px;
-  border: 1px solid #E2E8F0 !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02) !important;
+/* Premium Soft Cards — NO Harsh Pencil Lines */
+.stat-card,
+.ant-card {
+  border-radius: 16px !important;
+  border: 1px solid rgba(226, 232, 240, 0.55) !important;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02) !important;
   background: #FFFFFF;
+  transition: box-shadow 0.2s ease, transform 0.18s ease;
 }
 
-.stat-card .ant-card-head {
-  border-bottom: 1px solid #EDF2F7;
-  font-weight: 600;
-  color: #0F172A;
+.stat-card.ant-card-hoverable:hover {
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.08) !important;
+  transform: translateY(-2px);
 }
 
-/* Minimal Scandinavian table refinements */
+.ant-card-head {
+  border-bottom: 1px solid #F1F5F9 !important;
+  font-weight: 700 !important;
+  color: #0F172A !important;
+  min-height: 48px !important;
+}
+
+.ant-statistic-title {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: #64748B !important;
+  margin-bottom: 4px !important;
+}
+
+.ant-statistic-content {
+  letter-spacing: -0.02em;
+}
+
+/* Soft Modern Tables (Gentle Hairline Dividers, Zero Harsh Boxy Gridlines) */
+.ant-table-wrapper .ant-table {
+  border-radius: 12px !important;
+  overflow: hidden;
+  font-size: 13.5px;
+}
+
+.ant-table-wrapper .ant-table-container {
+  border-radius: 12px !important;
+}
+
 .ant-table-thead > tr > th {
   font-size: 12px !important;
-  font-weight: 600 !important;
+  font-weight: 700 !important;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: #64748B !important;
+  letter-spacing: 0.04em;
+  color: #475569 !important;
   background: #F8FAFC !important;
-  border-bottom: 1px solid #E2E8F0 !important;
+  border-bottom: 1px solid #E5EAF0 !important;
 }
 
 .ant-table-tbody > tr > td {
-  border-bottom: 1px solid #EDF2F7 !important;
+  border-bottom: 1px solid #F1F5F9 !important;
   color: #1E293B;
 }
 
-/* Left sidebar nav polish */
-.scandi-side-menu.ant-menu-inline {
+/* Soften bordered Ant Design tables so they never look like harsh pencil grids */
+.ant-table-wrapper .ant-table-bordered > .ant-table-container,
+.ant-table-wrapper .ant-table-bordered > .ant-table-container > .ant-table-content > table > thead > tr > th,
+.ant-table-wrapper .ant-table-bordered > .ant-table-container > .ant-table-header > table > thead > tr > th,
+.ant-table-wrapper .ant-table-bordered > .ant-table-container > .ant-table-body > table > tbody > tr > td,
+.ant-table-wrapper .ant-table-bordered > .ant-table-container > .ant-table-content > table > tbody > tr > td {
+  border-color: #EEF2F6 !important;
+}
+
+/* Rounded Pill Tags (Soft Wash, Readable Ink, No Sharp Corners) */
+.ant-tag {
+  border-radius: 999px !important;
+  font-weight: 600 !important;
+  font-size: 12px !important;
+  padding-inline: 10px !important;
+  border-color: transparent !important;
+}
+
+/* Soft Rounded Buttons, Inputs, Selects & Segmented Controls */
+.ant-btn {
+  border-radius: 10px !important;
+  font-weight: 600 !important;
+}
+
+.ant-btn-sm {
+  border-radius: 8px !important;
+}
+
+.ant-input,
+.ant-input-affix-wrapper,
+.ant-input-number,
+.ant-select-selector {
+  border-radius: 10px !important;
+  border-color: #E2E8F0 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.ant-input:focus,
+.ant-input-affix-wrapper-focused,
+.ant-input-number-focused,
+.ant-select-focused .ant-select-selector {
+  border-color: #0F4C5C !important;
+  box-shadow: 0 0 0 3px rgba(15, 76, 92, 0.12) !important;
+}
+
+.ant-segmented {
+  border-radius: 10px !important;
+  background: #EEF2F6 !important;
+  padding: 3px !important;
+}
+
+.ant-segmented-item {
+  border-radius: 8px !important;
+  font-weight: 600 !important;
+  font-size: 13px !important;
+}
+
+.ant-segmented-thumb {
+  border-radius: 8px !important;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08) !important;
+}
+
+/* Soft Rounded Modals & Drawers */
+.ant-modal .ant-modal-content {
+  border-radius: 18px !important;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16) !important;
+  border: 0 !important;
+}
+
+.ant-drawer .ant-drawer-content {
+  box-shadow: -12px 0 40px rgba(15, 23, 42, 0.1) !important;
+}
+
+.ant-drawer-header {
+  border-bottom: 1px solid #F1F5F9 !important;
+}
+
+/* Soft Rounded Alerts */
+.ant-alert {
+  border-radius: 12px !important;
+  border-width: 0 !important;
+}
+
+/* Left Sidebar Navigation Polish */
+.scandi-side-menu.ant-menu-inline,
+.scandi-side-menu.ant-menu-vertical {
   border-inline-end: 0 !important;
   background: transparent !important;
 }
 
 .scandi-side-menu .ant-menu-item {
-  border-radius: 8px !important;
+  border-radius: 10px !important;
   margin-block: 3px !important;
   color: #475569;
-  font-weight: 500;
+  font-weight: 600;
+  font-size: 13.5px;
 }
 
 .scandi-side-menu .ant-menu-item:hover {
-  background: #F8FAFC !important;
+  background: #F4F6F9 !important;
   color: #0F172A !important;
 }
 
 .scandi-side-menu .ant-menu-item-selected {
-  background: #EFF6FF !important;
-  color: #2563EB !important;
-  font-weight: 600;
+  background: #EAF3F5 !important;
+  color: #0F4C5C !important;
+  font-weight: 700;
 }
 
-/* Scandinavian Pastel Gantt Bars */
+/* Gantt Bars */
 .gantt-bar {
-  border-radius: 6px;
-  padding: 4px 6px;
-  font-size: 11px;
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   cursor: grab;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: transform 0.12s ease, opacity 0.12s ease;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
 }
 
 .gantt-bar:hover {
   transform: translateY(-1px);
-  opacity: 0.92;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.22);
+  opacity: 0.96;
 }
 
 .gantt-bar:active {
   cursor: grabbing;
-}
-
-/* Minimal Capacity Heatmap Cells */
-.heatmap-cell {
-  text-align: center;
-  padding: 7px 4px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  min-width: 68px;
-  border: 1px solid transparent;
 }
 
 /* 3D Water-Level Alarm Tank */
@@ -215,14 +343,14 @@ body {
 }
 
 .ant-message .ant-message-notice-content {
-  padding: 14px 24px !important;
-  border-radius: 12px !important;
+  padding: 14px 26px !important;
+  border-radius: 14px !important;
   font-size: 14.5px !important;
   font-weight: 600 !important;
   color: #0F172A !important;
   background: #FFFFFF !important;
-  border: 1px solid #CBD5E1 !important;
-  box-shadow: 0 22px 55px rgba(15, 23, 42, 0.24) !important;
+  border: 0 !important;
+  box-shadow: 0 22px 55px rgba(15, 23, 42, 0.22) !important;
   margin-bottom: 8px !important;
   pointer-events: auto !important;
 }

@@ -56,7 +56,7 @@ export const HistoryPage: React.FC = () => {
         <div>
           <h2>Plan Control & History</h2>
           <Typography.Text type="secondary">
-            Approved plans are never overwritten. Approve, lock and review full version & audit trails.
+            Review full plan version and audit trail history.
           </Typography.Text>
         </div>
       </div>
@@ -87,20 +87,6 @@ export const HistoryPage: React.FC = () => {
                           <Button size="small" icon={<HistoryOutlined />} onClick={() => setHistoryPlanId(r.planId)}>
                             Versions
                           </Button>
-                          {canControl && r.status === 'Draft' && (
-                            <Popconfirm title="Approve this plan version?" onConfirm={() => approveMutation.mutate(r._id)}>
-                              <Button size="small" type="primary" icon={<CheckOutlined />}>
-                                Approve
-                              </Button>
-                            </Popconfirm>
-                          )}
-                          {canControl && r.status === 'Approved' && (
-                            <Popconfirm title="Lock this plan version to prevent accidental edits?" onConfirm={() => lockMutation.mutate(r._id)}>
-                              <Button size="small" icon={<LockOutlined />}>
-                                Lock
-                              </Button>
-                            </Popconfirm>
-                          )}
                         </Space>
                       ),
                     },
