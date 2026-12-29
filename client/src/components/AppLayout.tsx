@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Layout, Menu, Select, Space, Typography, Button, Tag, Avatar, Tooltip, Badge, Drawer, Empty } from 'antd';
 import {
   DashboardOutlined,
@@ -21,6 +21,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { MobileExecutivePage } from '../pages/MobileExecutivePage';
 
 const { Header, Sider, Content } = Layout;
 
@@ -29,6 +30,16 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const navigate = useNavigate();
   const { user, logout, selectedFactoryId, setSelectedFactoryId } = useAuth();
   const [bellOpen, setBellOpen] = useState(false);
+  const [isMobileScreen, setIsMobileScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+  const [forceDesktop, setForceDesktop] = useState(false);
+
+  useEffect(() => {
+    const onResize = () => setIsMobileScreen(window.innerWidth <= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const { data: factories = [] } = useQuery({
     queryKey: ['factories-selector'],
@@ -42,6 +53,10 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   });
   const unreadCritical = Number(notifDigest?.kpis?.unreadCriticalCount) || 0;
   const unreadTotal = Number(notifDigest?.kpis?.unreadCount) || 0;
+
+  if (isMobileScreen && !forceDesktop) {
+    return <MobileExecutivePage onSwitchToDesktop={() => setForceDesktop(true)} />;
+  }
 
   const menuItems = [
     { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },

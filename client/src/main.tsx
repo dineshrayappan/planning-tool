@@ -23,9 +23,40 @@ const queryClient = new QueryClient({
   },
 });
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; errorMsg: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMsg: '' };
+  }
+  static getDerivedStateFromError(err: Error) {
+    return { hasError: true, errorMsg: err?.message || 'Unexpected error' };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: 24, fontFamily: 'sans-serif', textAlign: 'center' }}>
+          <h3 style={{ color: '#991B1B' }}>Something went wrong</h3>
+          <p style={{ color: '#475569', fontSize: 13 }}>{this.state.errorMsg}</p>
+          <button
+            onClick={() => window.location.reload()}
+            style={{ background: '#0F4C5C', color: '#fff', border: 0, borderRadius: 8, padding: '8px 18px', fontWeight: 600 }}
+          >
+            Reload App
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
       <ConfigProvider
         theme={{
           token: {
@@ -74,5 +105,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         </HashRouter>
       </ConfigProvider>
     </QueryClientProvider>
+    </AppErrorBoundary>
   </React.StrictMode>
 );

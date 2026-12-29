@@ -21,9 +21,14 @@ import notificationRoutes from './routes/notifications';
 
 const app = express();
 
+const defaultMobileOrigins = ['https://localhost', 'http://localhost', 'capacitor://localhost', 'ionic://localhost'];
+const allowedOrigins = process.env.CLIENT_ORIGIN
+  ? Array.from(new Set([...process.env.CLIENT_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean), ...defaultMobileOrigins]))
+  : null;
+
 app.use(
   cors({
-    origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(',') : true,
+    origin: allowedOrigins || true,
     credentials: true,
   })
 );

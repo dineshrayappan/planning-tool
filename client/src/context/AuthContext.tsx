@@ -23,8 +23,13 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserInfo | null>(() => {
-    const raw = localStorage.getItem('spt_user');
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem('spt_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      localStorage.removeItem('spt_user');
+      return null;
+    }
   });
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('spt_token'));
   const [selectedFactoryId, setSelectedFactoryId] = useState<string>('');

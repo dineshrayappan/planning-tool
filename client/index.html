@@ -2,11 +2,29 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
     <title>Smart Production Planning Tool</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="font-family:sans-serif;padding:32px;text-align:center;color:#334155;">
+        Loading ESSTEE Plan...
+      </div>
+    </div>
+    <script>
+      window.addEventListener('error', function (e) {
+        var r = document.getElementById('root');
+        if (r && r.innerText.indexOf('Loading ESSTEE Plan') !== -1) {
+          r.innerHTML =
+            '<div style="font-family:sans-serif;padding:24px;color:#991B1B;background:#FEF2F2;margin:16px;border:1px solid #FCA5A5;border-radius:8px;word-break:break-word;">' +
+            '<strong>App failed to start</strong><br><br>' +
+            String(e.message || e.error || 'Unknown error') +
+            '<br><br><small style="color:#475569;">' +
+            navigator.userAgent +
+            '</small></div>';
+        }
+      });
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
