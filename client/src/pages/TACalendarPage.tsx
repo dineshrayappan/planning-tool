@@ -224,19 +224,19 @@ export const TACalendarPage: React.FC = () => {
     {
       key: 'direct',
       label: 'Direct Orders',
-      subtitle: 'Order → Cutting → Sewing (No WAP)',
+      subtitle: 'Order → Cutting → Sewing (No VAP)',
       filterFn: (o) => o.isDirect,
     },
     {
       key: 'single_wap',
-      label: 'Single WAP',
-      subtitle: '1 Embroidery / Print / WAP stage',
+      label: 'Single VAP',
+      subtitle: '1 Embroidery / Print / VAP stage',
       filterFn: (o) => o.isSingleWap,
     },
     {
       key: 'double_wap',
-      label: 'Double WAP',
-      subtitle: '2+ Embroidery / Print / WAP stages',
+      label: 'Double VAP',
+      subtitle: '2+ Embroidery / Print / VAP stages',
       filterFn: (o) => o.isDoubleWap,
     },
     {
@@ -434,7 +434,7 @@ export const TACalendarPage: React.FC = () => {
         <div>
           <h2 style={{ margin: 0 }}>T&amp;A Route Grids &amp; Reports</h2>
           <Typography.Text style={{ color: '#64748B', fontSize: 13 }}>
-            Click any process grid below (Direct Orders, Single WAP, Double WAP, Auto Machine, Preparation, Buyer, or Season) to view stages, delay reports &amp; ageing.
+            Click any process grid below (Direct Orders, Single VAP, Double VAP, Auto Machine, Preparation, Buyer, or Season) to view stages, delay reports &amp; ageing.
           </Typography.Text>
         </div>
         <Space wrap size={8}>
@@ -563,7 +563,7 @@ export const TACalendarPage: React.FC = () => {
                   dataSource={delayedList.slice(0, 6)}
                   columns={[
                     { title: 'Order / Style', render: (_: any, r: any) => <div><strong>{r.internalOrderNo}</strong><div style={{ fontSize: 11, color: '#64748B' }}>{r.styleNo} · {r.buyerName}</div></div> },
-                    { title: 'Route', render: (_: any, r: any) => (r.isDoubleWap ? 'Double WAP' : r.isSingleWap ? 'Single WAP' : 'Direct') },
+                    { title: 'Route', render: (_: any, r: any) => (r.isDoubleWap ? 'Double VAP' : r.isSingleWap ? 'Single VAP' : 'Direct') },
                     { title: 'Ship', dataIndex: 'shipmentDate', align: 'center' as const, render: (v: string) => (v ? v.slice(5) : '—') },
                     { title: 'Ageing', dataIndex: 'ageingDays', align: 'center' as const, render: (v: number) => <Tag color="error" style={{ margin: 0, borderRadius: 999 }}>{v}d</Tag> },
                   ]}

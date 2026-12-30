@@ -1766,7 +1766,7 @@ router.post(
       );
 
       if (!hasCutActuals) {
-        // ESSTEE Cutting Buffer Rule: 20 working days if WAP/Embroidery/Print present, else 5 working days
+        // ESSTEE Cutting Buffer Rule: 20 working days if VAP/Embroidery/Print present, else 5 working days
         const vapRx = /wap|vap|print|embroid|appliqu|foil|sequin|sublim/i;
         const hasWap =
           existingProfile?.hasCustomTna &&

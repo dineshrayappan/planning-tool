@@ -103,7 +103,7 @@ export const ReportsPage: React.FC = () => {
       const tna = tnaByOrderId.get(String(o._id));
       const stages: any[] = tna?.stages || [];
       const vapCount = stages.filter((s) => VAP_RX.test(String(s.stageName || ''))).length;
-      const route = vapCount === 0 ? 'Direct' : vapCount === 1 ? 'Single WAP' : 'Double WAP';
+      const route = vapCount === 0 ? 'Direct' : vapCount === 1 ? 'Single VAP' : 'Double VAP';
       const delayedStages = stages.filter((s) => s.status === 'Not Received' || s.isOverdue);
       const tnaAgeing = delayedStages.reduce((mx, s) => Math.max(mx, s.delayDays > 0 ? s.delayDays : calcAgeingDays(s.plannedReceiveDate || '', todayIso)), 0);
       const sewEnd = o.planningProfile?.sewingEndDate || '';

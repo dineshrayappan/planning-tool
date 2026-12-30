@@ -833,7 +833,7 @@ export const OrdersPage: React.FC = () => {
               </Form.Item>
             </Col>
 
-            {/* Optional Custom T&A / WAP / Embroidery Stages */}
+            {/* Optional Custom T&A / VAP / Embroidery Stages */}
             <Col span={24}>
               <Card
                 size="small"
@@ -843,8 +843,8 @@ export const OrdersPage: React.FC = () => {
                     <Switch size="small" checked={hasCustomTna} onChange={setHasCustomTna} />
                     <span>
                       {hasCustomTna
-                        ? 'Custom T&A Stages (WAP / Embroidery / Wash)'
-                        : 'Direct to Cutting (Toggle ON for WAP / Embroidery)'}
+                        ? 'Custom T&A Stages (VAP / Embroidery / Wash)'
+                        : 'Direct to Cutting (Toggle ON for VAP / Embroidery)'}
                     </span>
                   </Space>
                 }
@@ -881,7 +881,7 @@ export const OrdersPage: React.FC = () => {
                           const today = new Date().toISOString().slice(0, 10);
                           setCustomTnaStages([
                             ...customTnaStages,
-                            { stageName: 'WAP / Print', sentDate: today, plannedReceiveDate: today },
+                            { stageName: 'VAP / Print', sentDate: today, plannedReceiveDate: today },
                           ]);
                         }}
                       >
@@ -902,7 +902,7 @@ export const OrdersPage: React.FC = () => {
                             render: (_: any, r: any, idx: number) => (
                               <Input
                                 size="small"
-                                placeholder="e.g. WAP, Embroidery, Wash"
+                                placeholder="e.g. VAP, Embroidery, Wash"
                                 value={r.stageName}
                                 onChange={(e) => {
                                   const n = [...customTnaStages];
@@ -969,7 +969,7 @@ export const OrdersPage: React.FC = () => {
                         <Input
                           size="small"
                           style={{ width: 220 }}
-                          placeholder="Template name (e.g. WAP + Emb)"
+                          placeholder="Template name (e.g. VAP + Emb)"
                           value={tnaTemplateName}
                           onChange={(e) => setTnaTemplateName(e.target.value)}
                         />

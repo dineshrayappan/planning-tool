@@ -52,13 +52,13 @@ const DEFAULT_RULES: PlanningRulesData = {
     {
       id: 'r1',
       area: 'Cutting Plan',
-      rule: 'With WAP / Embroidery / Print: Cutting starts 20 working days before Sewing Start.',
+      rule: 'With VAP / Embroidery / Print: Cutting starts 20 working days before Sewing Start.',
       notes: 'Skips Sundays and factory holidays.',
     },
     {
       id: 'r2',
       area: 'Cutting Plan',
-      rule: 'Direct Order (No WAP): Cutting starts 5 working days before Sewing Start.',
+      rule: 'Direct Order (No VAP): Cutting starts 5 working days before Sewing Start.',
       notes: 'Direct Order → Cutting → Sewing.',
     },
     {
@@ -146,7 +146,7 @@ export const PlanningRulesSection: React.FC = () => {
             Client Planning Rule Box (ESSTEE Standard Procedures)
           </Typography.Text>
           <div style={{ fontSize: 12, color: '#64748B' }}>
-            Stores cutting lead times, WAP rules, line complexity allocation (Easy / Medium / Hard), and custom factory SOPs.
+            Stores cutting lead times, VAP rules, line complexity allocation (Easy / Medium / Hard), and custom factory SOPs.
           </div>
         </div>
         <Space>
@@ -159,15 +159,15 @@ export const PlanningRulesSection: React.FC = () => {
         </Space>
       </div>
 
-      {/* 1. Cutting & WAP Lead-Time Rules */}
+      {/* 1. Cutting & VAP Lead-Time Rules */}
       <Card
         size="small"
-        title={<span style={{ fontWeight: 700, color: '#0F4C5C' }}>1. Cutting &amp; WAP Lead-Time Rules (Working Days Before Sewing Start)</span>}
+        title={<span style={{ fontWeight: 700, color: '#0F4C5C' }}>1. Cutting &amp; VAP Lead-Time Rules (Working Days Before Sewing Start)</span>}
         style={{ borderColor: '#CBD5E1', borderRadius: 10 }}
       >
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Direct Order (No WAP)</div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Direct Order (No VAP)</div>
             <InputNumber
               min={0}
               max={60}
@@ -178,7 +178,7 @@ export const PlanningRulesSection: React.FC = () => {
             />
           </div>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>With Single WAP / Print / Emb</div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>With Single VAP / Print / Emb</div>
             <InputNumber
               min={0}
               max={90}
@@ -189,7 +189,7 @@ export const PlanningRulesSection: React.FC = () => {
             />
           </div>
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>With Double WAP</div>
+            <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>With Double VAP</div>
             <InputNumber
               min={0}
               max={90}
@@ -307,7 +307,7 @@ export const PlanningRulesSection: React.FC = () => {
                   style={{ width: '100%' }}
                   value={r.area}
                   onChange={(v) => updateCustomRule(r.id, 'area', v)}
-                  options={['Cutting Plan', 'Sewing Plan', 'WAP / T&A', '3M Check', 'Quality', 'Dispatch', 'General'].map((a) => ({ value: a, label: a }))}
+                  options={['Cutting Plan', 'Sewing Plan', 'VAP / T&A', '3M Check', 'Quality', 'Dispatch', 'General'].map((a) => ({ value: a, label: a }))}
                 />
               ),
             },

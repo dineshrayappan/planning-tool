@@ -556,7 +556,7 @@ export const PlanningManagementPage: React.FC = () => {
     message.success(`Generated ${rows.length}-day sewing schedule (${sewDailyCapacity} pcs/day).`);
   };
 
-  // ESSTEE Cutting Buffer Rule: 20 working days if WAP/Embroidery/Print present, else 5 working days
+  // ESSTEE Cutting Buffer Rule: 20 working days if VAP/Embroidery/Print present, else 5 working days
   const hasWapStage = useMemo(() => {
     if (!hasCustomTna || customTnaStages.length === 0) return false;
     const vapRx = /wap|vap|print|embroid|appliqu|foil|sequin|sublim/i;
@@ -2507,8 +2507,8 @@ export const PlanningManagementPage: React.FC = () => {
                               <Switch checked={hasCustomTna} onChange={setHasCustomTna} />
                               <strong>
                                 {hasCustomTna
-                                  ? 'Has Custom T&A / WAP / Embroidery / Wash Stages'
-                                  : 'Direct to Cutting (No WAP / Embroidery required)'}
+                                  ? 'Has Custom T&A / VAP / Embroidery / Wash Stages'
+                                  : 'Direct to Cutting (No VAP / Embroidery required)'}
                               </strong>
                             </Space>
                             <Button
@@ -2527,7 +2527,7 @@ export const PlanningManagementPage: React.FC = () => {
                             type="info"
                             showIcon
                             message="Direct to Cutting"
-                            description="This style does not require WAP, Print, Embroidery, or extra custom stages. Toggle the switch above if you want to add custom T&A stages."
+                            description="This style does not require VAP, Print, Embroidery, or extra custom stages. Toggle the switch above if you want to add custom T&A stages."
                           />
                         ) : (
                           <>
@@ -2568,7 +2568,7 @@ export const PlanningManagementPage: React.FC = () => {
                                       ...customTnaStages,
                                       {
                                         stageId: `stage-${Date.now()}`,
-                                        stageName: 'WAP / Print',
+                                        stageName: 'VAP / Print',
                                         vendorName: '',
                                         sentDate: new Date().toISOString().slice(0, 10),
                                         plannedReceiveDate: nextWorkingDate(new Date().toISOString().slice(0, 10)),
@@ -2607,7 +2607,7 @@ export const PlanningManagementPage: React.FC = () => {
                                     <Input
                                       size="small"
                                       value={r.stageName}
-                                      placeholder="WAP / Embroidery"
+                                      placeholder="VAP / Embroidery"
                                       onChange={(e) => {
                                         const n = [...customTnaStages];
                                         n[idx] = { ...n[idx], stageName: e.target.value };
@@ -3142,7 +3142,7 @@ export const PlanningManagementPage: React.FC = () => {
       >
         <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>Template Name</div>
         <Input
-          placeholder="e.g. WAP + Embroidery Standard Route"
+          placeholder="e.g. VAP + Embroidery Standard Route"
           value={tplName}
           onChange={(e) => setTplName(e.target.value)}
         />

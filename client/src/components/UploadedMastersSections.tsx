@@ -1287,7 +1287,7 @@ export const CapacityMaterialSection: React.FC = () => {
   );
 };
 
-/* ---------- 5. T&A Stages Master (Reusable WAP / Embroidery / Wash Templates) ---------- */
+/* ---------- 5. T&A Stages Master (Reusable VAP / Embroidery / Wash Templates) ---------- */
 export const TnaStagesMasterSection: React.FC = () => {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -1295,7 +1295,7 @@ export const TnaStagesMasterSection: React.FC = () => {
   const [templateName, setTemplateName] = useState('');
   const [description, setDescription] = useState('');
   const [stages, setStages] = useState<Array<{ stageName: string; vendorName: string; defaultLeadDays: number }>>([
-    { stageName: 'WAP / Print', vendorName: '', defaultLeadDays: 2 },
+    { stageName: 'VAP / Print', vendorName: '', defaultLeadDays: 2 },
     { stageName: 'Embroidery', vendorName: '', defaultLeadDays: 3 },
   ]);
 
@@ -1332,7 +1332,7 @@ export const TnaStagesMasterSection: React.FC = () => {
         type="info"
         showIcon
         message="T&A Stages Master"
-        description="Save reusable WAP / Print / Embroidery / Wash / Custom stage templates here (or directly from any order in Planning Management) and reuse them in 1 click."
+        description="Save reusable VAP / Print / Embroidery / Wash / Custom stage templates here (or directly from any order in Planning Management) and reuse them in 1 click."
       />
       <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <Input
@@ -1349,7 +1349,7 @@ export const TnaStagesMasterSection: React.FC = () => {
           onClick={() => {
             setTemplateName('');
             setDescription('');
-            setStages([{ stageName: 'WAP / Print', vendorName: '', defaultLeadDays: 2 }]);
+            setStages([{ stageName: 'VAP / Print', vendorName: '', defaultLeadDays: 2 }]);
             setOpen(true);
           }}
         >
@@ -1434,7 +1434,7 @@ export const TnaStagesMasterSection: React.FC = () => {
               {
                 title: 'Stage Name',
                 render: (_: any, r: any, idx: number) => (
-                  <Input size="small" value={r.stageName} placeholder="e.g. WAP / Print, Embroidery, Wash" onChange={(e) => { const n = [...stages]; n[idx] = { ...n[idx], stageName: e.target.value }; setStages(n); }} />
+                  <Input size="small" value={r.stageName} placeholder="e.g. VAP / Print, Embroidery, Wash" onChange={(e) => { const n = [...stages]; n[idx] = { ...n[idx], stageName: e.target.value }; setStages(n); }} />
                 ),
               },
               {

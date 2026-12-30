@@ -42,7 +42,7 @@ interface AlertCategoryDef {
 const ALERT_CATEGORIES: AlertCategoryDef[] = [
   { ruleKey: 'SHIPMENT_MISS', label: 'Shipment Miss', severity: 'critical', subtitle: 'End date past ship date', icon: <WarningOutlined /> },
   { ruleKey: 'LINE_STOPPAGE', label: 'Line Stoppage', severity: 'critical', subtitle: 'Zero output on IoT line', icon: <StopOutlined /> },
-  { ruleKey: 'TNA_DELAY', label: 'T&A Vendor Delay', severity: 'critical', subtitle: 'Fabric / WAP / Emb overdue', icon: <ClockCircleOutlined /> },
+  { ruleKey: 'TNA_DELAY', label: 'T&A Vendor Delay', severity: 'critical', subtitle: 'Fabric / VAP / Emb overdue', icon: <ClockCircleOutlined /> },
   { ruleKey: 'CUTTING_STARVATION', label: 'Cutting Risk', severity: 'critical', subtitle: 'Cutting ends after sewing', icon: <ScissorOutlined /> },
   { ruleKey: 'MATERIAL_HOLD', label: 'Material Hold', severity: 'critical', subtitle: '3M fabric / trim shortage', icon: <InboxOutlined /> },
   { ruleKey: 'OUTPUT_DROP', label: 'Output Drop', severity: 'warning', subtitle: 'Mid-shift speed drop', icon: <FallOutlined /> },

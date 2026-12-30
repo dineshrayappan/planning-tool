@@ -248,7 +248,7 @@ router.post(
       payload.reviewWarnings = warnings;
       const created = await Order.create(payload);
 
-      // Auto-create Planning Profile with custom T&A / WAP / Embroidery stages if entered on Order Sheet
+      // Auto-create Planning Profile with custom T&A / VAP / Embroidery stages if entered on Order Sheet
       if (hasCustomTna && Array.isArray(customTnaStages) && customTnaStages.length > 0) {
         const cleanStages = customTnaStages
           .filter((s: any) => String(s?.stageName || '').trim())
