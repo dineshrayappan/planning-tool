@@ -37,6 +37,8 @@ import { api, downloadFile, TableExportPayload } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { StatusBadge } from '../components/StatusBadge';
 import { PageExportButtons } from '../components/PageExportButtons';
+import { OvertimeRequestModal } from '../components/OvertimeRequestModal';
+import { StyleConfirmModal } from '../components/StyleConfirmModal';
 
 export const OrdersPage: React.FC = () => {
   const { selectedFactoryId, user } = useAuth();
@@ -63,7 +65,68 @@ export const OrdersPage: React.FC = () => {
   >([]);
   const [saveTnaAsTemplate, setSaveTnaAsTemplate] = useState(false);
   const [tnaTemplateName, setTnaTemplateName] = useState('');
+  const [extModal, setExtModal] = useState<{
+    order: any;
+    oldDate: string;
+    newDate: string;
+    delayDays: number;
+    pendingOtherPayload: any;
+  } | null>(null);
+  const [extReason, setExtReason] = useState('Fabric / Mill Delay');
+  const [extNotes, setExtNotes] = useState('');
+  const [extSuggestedSewStart, setExtSuggestedSewStart] = useState('');
+  const [otOrderId, setOtOrderId] = useState<string | null>(null);
+  const [confirmOrder, setConfirmOrder] = useState<any | null>(null);
   const [form] = Form.useForm();
+
+  const { data: extData } = useQuery({
+    queryKey: ['shipment-extensions-pending-map'],
+    queryFn: async () => (await api.get('/extensions', { params: { status: 'Pending' } })).data,
+  });
+  const pendingExtByOrder = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const r of extData?.requests || []) {
+      map.set(String(r.orderId), r);
+    }
+    return map;
+  }, [extData]);
+
+  const submitExtensionMutation = useMutation({
+    mutationFn: async () => {
+      if (!extModal) return null;
+      // Save any non-date field edits first (keeping original shipmentDate untouched until Admin approves!)
+      if (extModal.pendingOtherPayload) {
+        await api.put(`/orders/${extModal.order._id}`, {
+          ...extModal.pendingOtherPayload,
+          shipmentDate: extModal.oldDate,
+          requiredDeliveryDate: extModal.order.requiredDeliveryDate || extModal.oldDate,
+        }).catch(() => {});
+      }
+      return (
+        await api.post('/extensions', {
+          orderId: extModal.order._id,
+          requestedShipmentDate: extModal.newDate,
+          suggestedSewingStartDate: extSuggestedSewStart || '',
+          reason: extReason,
+          notes: extNotes,
+        })
+      ).data;
+    },
+    onSuccess: () => {
+      message.success('Shipment date extension sent to Admin for approval! Original date stays safe.');
+      queryClient.invalidateQueries({ queryKey: ['orders'] });
+      queryClient.invalidateQueries({ queryKey: ['shipment-extensions'] });
+      queryClient.invalidateQueries({ queryKey: ['shipment-extensions-pending-map'] });
+      queryClient.invalidateQueries({ queryKey: ['extensions-pending-count'] });
+      setExtModal(null);
+      setExtNotes('');
+      setExtSuggestedSewStart('');
+      setCreateOpen(false);
+      setEditingOrder(null);
+      form.resetFields();
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not submit extension request'),
+  });
 
   const totalColourQty = colourRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
 
@@ -439,21 +502,51 @@ export const OrdersPage: React.FC = () => {
               },
             },
             { title: 'Qty', dataIndex: 'totalQuantity', sorter: (a: any, b: any) => a.totalQuantity - b.totalQuantity, render: (v: any) => v.toLocaleString() },
-            { title: 'Shipment Date', dataIndex: 'shipmentDate', sorter: (a: any, b: any) => a.shipmentDate.localeCompare(b.shipmentDate) },
+            {
+              title: 'Shipment Date',
+              dataIndex: 'shipmentDate',
+              sorter: (a: any, b: any) => a.shipmentDate.localeCompare(b.shipmentDate),
+              render: (v: string, r: any) => {
+                const pend = pendingExtByOrder.get(String(r._id));
+                return (
+                  <Space size={6} wrap>
+                    <span>{v}</span>
+                    {pend && (
+                      <Tag color="warning" style={{ margin: 0 }} title={`Requested: ${pend.requestedShipmentDate} (${pend.reason})`}>
+                        Ext +{pend.delayDays}d
+                      </Tag>
+                    )}
+                  </Space>
+                );
+              },
+            },
             {
               title: 'Review Notes',
               dataIndex: 'reviewWarnings',
-              render: (w: string[]) =>
-                w && w.length > 0 ? (
+              render: (w: string[], r: any) => {
+                const sc = r.styleConfirmation;
+                if (sc?.confirmed) {
+                  return sc.canMeetLeadTime ? (
+                    <Tag color="success" style={{ margin: 0 }} title={`Lead time ${sc.totalRequiredDays}d OK`}>
+                      LT {sc.totalRequiredDays}d OK
+                    </Tag>
+                  ) : (
+                    <Tag color="error" style={{ margin: 0 }} title={`Escalated to ${sc.escalationLevel}`}>
+                      LT -{sc.shortfallDays}d ({sc.escalationLevel})
+                    </Tag>
+                  );
+                }
+                return w && w.length > 0 ? (
                   <Tag color="warning">{w.length} check(s)</Tag>
                 ) : (
-                  <Tag color="success">OK</Tag>
-                ),
+                  <Tag color="default">Unconfirmed</Tag>
+                );
+              },
             },
             { title: 'Status', dataIndex: 'status', render: (s) => <StatusBadge status={s} /> },
             {
               title: 'Action',
-              width: 300,
+              width: 370,
               render: (_: any, r: any) => (
                 <Space size={6} wrap onClick={(e) => e.stopPropagation()}>
                   <Button size="small" icon={<EyeOutlined />} onClick={() => setViewingOrder(r)}>
@@ -461,6 +554,17 @@ export const OrdersPage: React.FC = () => {
                   </Button>
                   <Button size="small" icon={<EditOutlined />} onClick={() => openEditOrder(r)}>
                     Edit
+                  </Button>
+                  <Button size="small" onClick={() => setOtOrderId(String(r._id))}>
+                    OT / Ops
+                  </Button>
+                  <Button
+                    size="small"
+                    type={r.styleConfirmation?.confirmed ? 'default' : 'primary'}
+                    ghost={!r.styleConfirmation?.confirmed}
+                    onClick={() => setConfirmOrder(r)}
+                  >
+                    {r.styleConfirmation?.confirmed ? 'LT Info' : 'Confirm LT'}
                   </Button>
                   <Popconfirm
                     title={`Delete order ${r.internalOrderNo}?`}
@@ -622,7 +726,7 @@ export const OrdersPage: React.FC = () => {
               );
               return;
             }
-            createMutation.mutate({
+            const payload = {
               ...vals,
               totalQuantity: targetQty,
               hasCustomTna,
@@ -642,7 +746,32 @@ export const OrdersPage: React.FC = () => {
                   colourTotal: q,
                 };
               }),
-            });
+            };
+
+            // Intercept ANY delayed Shipment Date change and route through Admin Approval!
+            if (
+              editingOrder?._id &&
+              vals.shipmentDate &&
+              editingOrder.shipmentDate &&
+              String(vals.shipmentDate) > String(editingOrder.shipmentDate)
+            ) {
+              const oldMs = new Date(`${editingOrder.shipmentDate}T00:00:00Z`).getTime();
+              const newMs = new Date(`${vals.shipmentDate}T00:00:00Z`).getTime();
+              const delayDays = Math.max(1, Math.round((newMs - oldMs) / 86400000));
+              setExtReason('Fabric / Mill Delay');
+              setExtNotes('');
+              setExtSuggestedSewStart('');
+              setExtModal({
+                order: editingOrder,
+                oldDate: editingOrder.shipmentDate,
+                newDate: vals.shipmentDate,
+                delayDays,
+                pendingOtherPayload: payload,
+              });
+              return;
+            }
+
+            createMutation.mutate(payload);
           }}
         >
           <Row gutter={[14, 0]}>
@@ -1016,6 +1145,98 @@ export const OrdersPage: React.FC = () => {
           ]}
         />
       </Modal>
+      {/* Request Shipment Date Extension Modal (Admin Approval Required) */}
+      <Modal
+        centered
+        open={Boolean(extModal)}
+        onCancel={() => setExtModal(null)}
+        width={540}
+        title={extModal ? `Request Shipment Date Extension — ${extModal.order.internalOrderNo}` : ''}
+        okText="Send to Admin for Approval"
+        confirmLoading={submitExtensionMutation.isPending}
+        onOk={() => submitExtensionMutation.mutate()}
+      >
+        {extModal && (
+          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              {[
+                { label: 'Order / Style', value: `${extModal.order.internalOrderNo} · ${extModal.order.styleNo}` },
+                { label: 'Current Ship Date', value: extModal.oldDate },
+                { label: 'Requested Date', value: `${extModal.newDate} (+${extModal.delayDays}d)` },
+              ].map((t) => (
+                <div
+                  key={t.label}
+                  style={{
+                    background: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 600, color: '#64748B', textTransform: 'uppercase' }}>
+                    {t.label}
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', marginTop: 2 }}>{t.value}</div>
+                </div>
+              ))}
+            </div>
+            <Alert
+              type="warning"
+              showIcon
+              message="Management Approval Required"
+              description="The original Shipment Date stays safe until Admin approves. Once approved, Sewing Plan, Cutting Plan (20d VAP / 5d Direct), Gantt, Quick View & Planner Studio replan automatically."
+            />
+            <Row gutter={[12, 12]}>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Reason for Delay</div>
+                <Select
+                  style={{ width: '100%' }}
+                  value={extReason}
+                  onChange={setExtReason}
+                  options={[
+                    'Fabric / Mill Delay',
+                    'VAP / Embroidery Delay',
+                    'Buyer Request / Revision',
+                    'Line Capacity / Breakdown',
+                    'Trim / Accessory Shortage',
+                    'Other',
+                  ].map((v) => ({ value: v, label: v }))}
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
+                  Suggested New Sewing Start (Optional)
+                </div>
+                <Input
+                  type="date"
+                  value={extSuggestedSewStart}
+                  onChange={(e) => setExtSuggestedSewStart(e.target.value)}
+                />
+              </Col>
+            </Row>
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Additional Notes</div>
+              <Input.TextArea
+                rows={2}
+                placeholder="Explain briefly why the shipment date needs extension..."
+                value={extNotes}
+                onChange={(e) => setExtNotes(e.target.value)}
+              />
+            </div>
+          </Space>
+        )}
+      </Modal>
+      <OvertimeRequestModal
+        open={Boolean(otOrderId)}
+        onClose={() => setOtOrderId(null)}
+        defaultOrderId={otOrderId || undefined}
+        orders={orders}
+      />
+      <StyleConfirmModal
+        open={Boolean(confirmOrder)}
+        order={confirmOrder}
+        onClose={() => setConfirmOrder(null)}
+      />
     </div>
   );
 };

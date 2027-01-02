@@ -51,6 +51,9 @@ const ALERT_CATEGORIES: AlertCategoryDef[] = [
   { ruleKey: 'MANPOWER_GAP', label: 'Manpower Gap', severity: 'warning', subtitle: 'Line operator shortage', icon: <TeamOutlined /> },
   { ruleKey: 'GOVERNANCE_CHANGE', label: 'Plan Changes', severity: 'warning', subtitle: 'Deletes / unschedules', icon: <HistoryOutlined /> },
   { ruleKey: 'UPCOMING_DISPATCH', label: 'Upcoming Shipments', severity: 'info', subtitle: 'Due in next 7 days', icon: <SendOutlined /> },
+  { ruleKey: 'STYLE_COMPLETED', label: 'Style Completed', severity: 'info', subtitle: 'Finished on sewing line', icon: <BellOutlined /> },
+  { ruleKey: 'STYLE_CHANGEOVER', label: 'Style Changeover', severity: 'warning', subtitle: 'Line switched A → B', icon: <HistoryOutlined /> },
+  { ruleKey: 'LEAD_TIME_RISK', label: 'Lead-Time Risk', severity: 'critical', subtitle: 'Confirmed LT exceeds ship', icon: <WarningOutlined /> },
   { ruleKey: 'ALL', label: 'All Alerts', severity: 'info', subtitle: 'Every active alert', icon: <BellOutlined /> },
 ];
 

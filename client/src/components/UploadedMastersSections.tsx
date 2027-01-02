@@ -29,6 +29,7 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
 import { ObtcImportPreviewModal } from './ObtcImportPreviewModal';
 
 /* ---------- 1. Styles (smvmasters) — Each style has its own independent SAM chart ---------- */
@@ -600,6 +601,8 @@ const SEWING_MACHINE_LIST = ['SNLS', '4TOL', '3TOL', '3TFL', '5TFL', '4TFL', '6T
 const MANUAL_WORK_LIST = ['TABLE', 'I-TABLE', 'CHECKER'];
 
 export const ObtcChartSection: React.FC = () => {
+  const { user } = useAuth();
+  const canEditIe = user?.role === 'IE' || user?.role === 'Admin';
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
@@ -614,6 +617,9 @@ export const ObtcChartSection: React.FC = () => {
     factory: 'UNIT 1',
     preparedOn: new Date().toISOString().slice(0, 10),
     preparedBy: '',
+  projectionDate: '',
+  expectedCapacityMin: 0,
+  expectedCapacityMax: 0,
     workingMin: 600,
     noOfOperators: 16,
     allowanceFactor: 1.25,
@@ -776,6 +782,9 @@ export const ObtcChartSection: React.FC = () => {
       factory: 'UNIT 1',
       preparedOn: new Date().toISOString().slice(0, 10),
       preparedBy: '',
+  projectionDate: '',
+  expectedCapacityMin: 0,
+  expectedCapacityMax: 0,
       workingMin: 600,
       noOfOperators: 16,
       allowanceFactor: 1.25,
@@ -798,6 +807,9 @@ export const ObtcChartSection: React.FC = () => {
       factory: c.factory || 'UNIT 1',
       preparedOn: c.preparedOn || new Date().toISOString().slice(0, 10),
       preparedBy: c.preparedBy || '',
+      projectionDate: c.projectionDate || '',
+      expectedCapacityMin: Number(c.expectedCapacityMin) || 0,
+      expectedCapacityMax: Number(c.expectedCapacityMax) || 0,
       workingMin: c.workingMin || 600,
       noOfOperators: c.noOfOperators || 16,
       allowanceFactor: c.allowanceFactor || 1.25,
@@ -878,14 +890,22 @@ export const ObtcChartSection: React.FC = () => {
               { value: 'Hard', label: 'Hard' },
             ]}
           />
-          <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
-            <Button type="primary" icon={<UploadOutlined />} loading={uploadingExcel}>
-              Upload OB&amp;TC Excel (.xlsx)
-            </Button>
-          </Upload>
-          <Button icon={<PlusOutlined />} onClick={openNewChart}>
-            New OB&amp;TC Chart
-          </Button>
+          {canEditIe ? (
+            <>
+              <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
+                <Button type="primary" icon={<UploadOutlined />} loading={uploadingExcel}>
+                  Upload OB&amp;TC Excel (.xlsx)
+                </Button>
+              </Upload>
+              <Button icon={<PlusOutlined />} onClick={openNewChart}>
+                New OB&amp;TC Chart
+              </Button>
+            </>
+          ) : (
+            <Tag color="warning" style={{ margin: 0, padding: '4px 10px' }}>
+              View Only — IE / Admin Access
+            </Tag>
+          )}
         </Space>
       </div>
 
@@ -961,6 +981,32 @@ export const ObtcChartSection: React.FC = () => {
             width: 85,
             align: 'right' as const,
             render: (v: number) => <span style={{ whiteSpace: 'nowrap' }}>{v ?? 0}</span>,
+          },
+          {
+            title: 'Daily Cap',
+            width: 118,
+            align: 'center' as const,
+            render: (_: any, r: any) => {
+              const smv = Number(r.totalSmv) || 0;
+              const ops = Number(r.noOfOperators) || 16;
+              const wm = Number(r.workingMin) || 600;
+              const lo = Number(r.expectedCapacityMin) || (smv > 0 ? Math.max(100, Math.round((ops * wm * 0.35) / smv)) : 0);
+              const hi = Number(r.expectedCapacityMax) || (smv > 0 ? Math.max(200, Math.round((ops * wm * 0.8) / smv)) : 0);
+              return lo > 0 && hi > 0 ? (
+                <Tag color="geekblue" style={{ margin: 0, whiteSpace: 'nowrap' }}>
+                  {lo.toLocaleString()}–{hi.toLocaleString()}
+                </Tag>
+              ) : (
+                '—'
+              );
+            },
+          },
+          {
+            title: 'Proj. Date',
+            dataIndex: 'projectionDate',
+            width: 105,
+            align: 'center' as const,
+            render: (v: string) => <span style={{ whiteSpace: 'nowrap', color: v ? '#0F4C5C' : '#94A3B8', fontWeight: v ? 600 : 400 }}>{v || '—'}</span>,
           },
           {
             title: 'Thread',
@@ -1052,6 +1098,9 @@ export const ObtcChartSection: React.FC = () => {
                   <Col xs={8} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Allow % Factor</div><InputNumber size="small" min={1} step={0.05} style={{ width: '100%' }} value={header.allowanceFactor} onChange={(v) => setHeader({ ...header, allowanceFactor: Number(v) || 1.25 })} /></Col>
                   <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared On</div><Input size="small" type="date" value={header.preparedOn} onChange={(e) => setHeader({ ...header, preparedOn: e.target.value })} /></Col>
                   <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Prepared By</div><Input size="small" value={header.preparedBy} onChange={(e) => setHeader({ ...header, preparedBy: e.target.value })} /></Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Projection Date</div><Input size="small" type="date" value={header.projectionDate || ''} onChange={(e) => setHeader({ ...header, projectionDate: e.target.value })} /></Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Expected Cap Min</div><InputNumber size="small" min={0} style={{ width: '100%' }} placeholder="e.g. 300" value={header.expectedCapacityMin || undefined} onChange={(v) => setHeader({ ...header, expectedCapacityMin: Number(v) || 0 })} /></Col>
+                  <Col xs={12} md={4}><div style={{ fontSize: 11, color: '#64748B' }}>Expected Cap Max</div><InputNumber size="small" min={0} style={{ width: '100%' }} placeholder="e.g. 900" value={header.expectedCapacityMax || undefined} onChange={(v) => setHeader({ ...header, expectedCapacityMax: Number(v) || 0 })} /></Col>
                 </Row>
                 <Space wrap size={6} style={{ marginTop: 8 }}>
                   <Tag color="blue" style={{ margin: 0 }}>Total SMV: <strong>{calc.totalSmv}</strong></Tag>

@@ -10,6 +10,7 @@ const DEMO_USERS = [
   { role: 'PPC Manager', email: 'manager@plantool.local' },
   { role: 'Planner', email: 'planner@plantool.local' },
   { role: 'Supervisor', email: 'supervisor@plantool.local' },
+  { role: 'IE', email: 'ie@plantool.local' },
 ];
 
 export const LoginPage: React.FC = () => {

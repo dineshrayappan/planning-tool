@@ -5,6 +5,10 @@ import mongoose from 'mongoose';
 import { Order } from '../models/Order';
 import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
 import { PlanVersion } from '../models/PlanVersion';
+import { FactoryCalendar } from '../models/FactoryCalendar';
+import { DevicePushToken } from '../models/DevicePushToken';
+import { sendFcmToTokens, isFcmConfigured } from '../services/fcmSender';
+import { sendAlertEmail, isEmailConfigured } from '../services/emailSender';
 import { Factory } from '../models/Factory';
 import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
@@ -349,6 +353,24 @@ router.put(
           return;
         }
       }
+      const existing = await Order.findById(req.params.id).lean();
+      if (!existing) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+      // Enforce management approval when a non-Admin tries to extend/delay Shipment Date directly
+      if (
+        req.user?.role !== 'Admin' &&
+        req.body.shipmentDate &&
+        existing.shipmentDate &&
+        String(req.body.shipmentDate) > String(existing.shipmentDate)
+      ) {
+        res.status(409).json({
+          error: `Shipment date extension (${existing.shipmentDate} → ${req.body.shipmentDate}) requires Admin approval. Please submit an extension request.`,
+          requiresExtensionApproval: true,
+        });
+        return;
+      }
       const updated = await Order.findByIdAndUpdate(req.params.id, req.body, {
         new: true,
         runValidators: true,
@@ -395,6 +417,207 @@ router.post(
       summary: `Approved order ${order.internalOrderNo} for production planning`,
     });
     res.json(order);
+  }
+);
+
+// Style Confirmation & Lead-Time Confirmation (Preparation + Automatic Machine Setup + Management Escalation)
+router.post(
+  '/:id/confirm-style',
+  requireAuth,
+  requireRole('Admin', 'PPC Manager', 'Planner'),
+  async (req, res) => {
+    try {
+      const order = await Order.findById(req.params.id);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+
+      const requiredLeadDays = Number(req.body?.requiredLeadDays);
+      const prepApplicable = Boolean(req.body?.prepApplicable);
+      const prepLeadDays = prepApplicable ? Math.max(0, Number(req.body?.prepLeadDays) || 0) : 0;
+      const autoMachineApplicable = Boolean(req.body?.autoMachineApplicable);
+      const autoMachineLeadDays = autoMachineApplicable ? Number(req.body?.autoMachineLeadDays) : 0;
+      const notes = String(req.body?.notes || '').trim().slice(0, 400);
+
+      if (!Number.isFinite(requiredLeadDays) || requiredLeadDays < 1) {
+        res.status(400).json({ error: 'Required Style Lead Time must be at least 1 working day.' });
+        return;
+      }
+      if (autoMachineApplicable && (!Number.isFinite(autoMachineLeadDays) || autoMachineLeadDays < 1)) {
+        res.status(400).json({ error: 'Automatic Machine Setup lead time (days) is required when marked Applicable.' });
+        return;
+      }
+
+      const calDoc =
+        (order.factoryId ? await FactoryCalendar.findOne({ factoryId: order.factoryId }).lean() : null) ||
+        (await FactoryCalendar.findOne({}).lean());
+      const holidays = new Set<string>(
+        (((calDoc as any)?.holidays || []) as any[])
+          .map((h) => (typeof h === 'string' ? h : h?.date))
+          .filter(Boolean)
+          .map((d) => String(d).slice(0, 10))
+      );
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const shipIso = String(order.shipmentDate || todayIso);
+      let availableWorkDays = 0;
+      if (shipIso > todayIso) {
+        const cur = new Date(`${todayIso}T00:00:00Z`);
+        let guard = 0;
+        while (cur.toISOString().slice(0, 10) < shipIso && guard < 450) {
+          cur.setUTCDate(cur.getUTCDate() + 1);
+          const iso = cur.toISOString().slice(0, 10);
+          if (cur.getUTCDay() !== 0 && !holidays.has(iso)) availableWorkDays++;
+          guard++;
+        }
+      }
+
+      const totalRequiredDays = requiredLeadDays + prepLeadDays + autoMachineLeadDays;
+      const shortfallDays = Math.max(0, totalRequiredDays - availableWorkDays);
+      const canMeetLeadTime = shortfallDays === 0;
+      const escalationLevel: 'None' | 'PPC Manager' | 'MD / CEO / ED' = canMeetLeadTime
+        ? 'None'
+        : shortfallDays <= 3
+        ? 'PPC Manager'
+        : 'MD / CEO / ED';
+
+      order.styleConfirmation = {
+        confirmed: true,
+        confirmedAt: new Date(),
+        confirmedBy: req.user!.name,
+        requiredLeadDays,
+        prepApplicable,
+        prepLeadDays,
+        autoMachineApplicable,
+        autoMachineLeadDays,
+        totalRequiredDays,
+        availableWorkDays,
+        canMeetLeadTime,
+        shortfallDays,
+        escalationLevel,
+        notes,
+      };
+      if (order.status === 'Draft Review') {
+        order.status = 'Approved';
+      }
+      order.markModified('styleConfirmation');
+      await order.save();
+
+      // Sync Preparation / Auto Machine stages into OrderPlanningProfile so T&A Route Grids pick them up automatically
+      const profile: any = await OrderPlanningProfile.findOne({ orderId: order._id });
+      const addWorkingIso = (start: string, days: number) => {
+        const d = new Date(`${start}T00:00:00Z`);
+        let rem = Math.max(0, days);
+        let guard = 0;
+        while (rem > 0 && guard < 400) {
+          d.setUTCDate(d.getUTCDate() + 1);
+          const iso = d.toISOString().slice(0, 10);
+          if (d.getUTCDay() !== 0 && !holidays.has(iso)) rem--;
+          guard++;
+        }
+        return d.toISOString().slice(0, 10);
+      };
+
+      const stagesToEnsure: Array<{ stageId: string; stageName: string; vendorName: string; leadDays: number }> = [];
+      if (prepApplicable) {
+        stagesToEnsure.push({
+          stageId: 'confirm-prep',
+          stageName: 'Preparation',
+          vendorName: 'Internal Preparation',
+          leadDays: Math.max(1, prepLeadDays || 2),
+        });
+      }
+      if (autoMachineApplicable) {
+        stagesToEnsure.push({
+          stageId: 'confirm-auto-mc',
+          stageName: 'Auto Machine Setup',
+          vendorName: 'Maintenance / IE',
+          leadDays: Math.max(1, autoMachineLeadDays),
+        });
+      }
+
+      if (stagesToEnsure.length > 0) {
+        const existingStages: any[] = Array.isArray(profile?.customTnaStages) ? [...profile.customTnaStages] : [];
+        for (const st of stagesToEnsure) {
+          const already = existingStages.some((e) =>
+            String(e.stageName || '').toLowerCase().includes(st.stageName.toLowerCase().split(' ')[0])
+          );
+          if (!already) {
+            existingStages.push({
+              stageId: st.stageId,
+              stageName: st.stageName,
+              vendorName: st.vendorName,
+              sentDate: todayIso,
+              plannedReceiveDate: addWorkingIso(todayIso, st.leadDays),
+              actualReceiveDate: '',
+              status: 'Pending',
+              remarks: `Auto-added on Style Confirmation (${st.leadDays}d lead time)`,
+              rescheduledDate: '',
+            });
+          }
+        }
+        await OrderPlanningProfile.findOneAndUpdate(
+          { orderId: order._id },
+          {
+            $set: {
+              internalOrderNo: order.internalOrderNo,
+              buyerName: order.buyerName,
+              buyerPoNo: order.buyerPoNo,
+              styleNo: order.styleNo,
+              styleName: order.styleDescription,
+              productCategory: order.productCategory,
+              complexity: order.complexity || 'Basic',
+              totalQuantity: order.totalQuantity,
+              shipmentDate: order.shipmentDate,
+              hasCustomTna: true,
+              customTnaStages: existingStages,
+            },
+          },
+          { upsert: true }
+        );
+      }
+
+      // Escalate automatically if required lead time CANNOT be met!
+      let alertDispatched = false;
+      if (!canMeetLeadTime) {
+        const title = `[${escalationLevel}] Lead-Time Alert — ${order.internalOrderNo} (${order.styleNo})`;
+        const body = `Required lead time (${totalRequiredDays}d = ${requiredLeadDays}d style${prepApplicable ? ` + ${prepLeadDays}d prep` : ''}${autoMachineApplicable ? ` + ${autoMachineLeadDays}d auto-mc` : ''}) exceeds ${availableWorkDays} available working day(s) before Ship ${shipIso}. Shortfall: ${shortfallDays}d! Escalated to ${escalationLevel}.`;
+
+        const tenantId = String(order.tenantId || 'default');
+        if (isFcmConfigured()) {
+          const docs = await DevicePushToken.find({ tenantId, active: true }).select('token').lean();
+          if (docs.length > 0) {
+            sendFcmToTokens(
+              docs.map((d: any) => String(d.token)),
+              {
+                title,
+                body,
+                severity: shortfallDays >= 4 ? 'critical' : 'warning',
+                data: { route: '/alerts', orderNo: order.internalOrderNo, type: 'lead_time_risk' },
+              }
+            ).catch(() => {});
+            alertDispatched = true;
+          }
+        }
+        if (isEmailConfigured()) {
+          sendAlertEmail({ subject: `[ESSTEE PPC] ${title}`, text: body }).catch(() => {});
+          alertDispatched = true;
+        }
+      }
+
+      await logAudit({
+        req,
+        action: 'STYLE_CONFIRMED',
+        entityType: 'Order',
+        entityId: String(order._id),
+        summary: `Confirmed ${order.internalOrderNo} (${order.styleNo}): ${totalRequiredDays}d required (Prep: ${prepApplicable ? `${prepLeadDays}d` : 'N/A'}, Auto-MC: ${autoMachineApplicable ? `${autoMachineLeadDays}d` : 'N/A'}) vs ${availableWorkDays}d available — ${canMeetLeadTime ? 'Lead Time Met' : `ESCALATED to ${escalationLevel} (-${shortfallDays}d)`}`,
+      });
+
+      res.json({ ok: true, order, confirmation: order.styleConfirmation, alertDispatched });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Could not confirm style lead time' });
+    }
   }
 );
 

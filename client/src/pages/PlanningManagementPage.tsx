@@ -46,7 +46,8 @@ const CATEGORIES = ['Kids', 'Women', 'Men', 'Babies'] as const;
 const COMPLEXITIES = ['Basic', 'Medium', 'Hard'] as const;
 
 export const PlanningManagementPage: React.FC = () => {
-  const { selectedFactoryId } = useAuth();
+  const { selectedFactoryId, user } = useAuth();
+  const canEditIe = user?.role === 'IE' || user?.role === 'Admin';
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
@@ -70,6 +71,9 @@ export const PlanningManagementPage: React.FC = () => {
   const [smvRows, setSmvRows] = useState<any[]>([]);
   const [operations, setOperations] = useState<any[]>([]);
   const [threadRows, setThreadRows] = useState<any[]>([]);
+  const [projectionDate, setProjectionDate] = useState<string>('');
+  const [expectedCapMin, setExpectedCapMin] = useState<number>(0);
+  const [expectedCapMax, setExpectedCapMax] = useState<number>(0);
   const [sheetTab, setSheetTab] = useState<'thread' | 'cutting' | 'sewing' | 'tna'>('thread');
   const [hasCustomTna, setHasCustomTna] = useState<boolean>(false);
   const [customTnaStages, setCustomTnaStages] = useState<any[]>([]);
@@ -307,6 +311,10 @@ export const PlanningManagementPage: React.FC = () => {
         setSewingSchedule([]);
       }
 
+      setProjectionDate(res.savedProfile?.projectionDate || '');
+      setExpectedCapMin(Number(res.savedProfile?.expectedCapacityMin) || 0);
+      setExpectedCapMax(Number(res.savedProfile?.expectedCapacityMax) || 0);
+
       const hasSavedRows =
         res.savedProfile &&
         ((res.savedProfile.smvRows || []).length > 0 ||
@@ -379,17 +387,24 @@ export const PlanningManagementPage: React.FC = () => {
           smvRows,
           operations,
           threadRows,
+          projectionDate,
+          expectedCapacityMin: expectedCapMin,
+          expectedCapacityMax: expectedCapMax,
         })
       ).data;
     },
     onSuccess: (saved) => {
       message.success(
-        `Saved Planning Sheet for ${saved.internalOrderNo}! It will now be suggested automatically for future ${saved.productCategory} + ${saved.complexity} orders.`
+        saved?.sewingPlanAutoUpdated
+          ? `Saved OB & Thread Sheet for ${saved.internalOrderNo}! Sewing Plan auto-updated (${saved.autoReplanSummary}).`
+          : `Saved Planning Sheet for ${saved.internalOrderNo}!`
       );
       queryClient.invalidateQueries({ queryKey: ['pm-orders'] });
       queryClient.invalidateQueries({ queryKey: ['pm-order-detail', selectedOrderId] });
       queryClient.invalidateQueries({ queryKey: ['orders'] });
       queryClient.invalidateQueries({ queryKey: ['production-board'] });
+      queryClient.invalidateQueries({ queryKey: ['plans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['excel-ledger'] });
     },
     onError: (err: any) => message.error(err.response?.data?.error || 'Could not save planning sheet'),
@@ -1348,14 +1363,20 @@ export const PlanningManagementPage: React.FC = () => {
         onClose={() => setSelectedOrderId(null)}
         width={1180}
         extra={
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={saveMutation.isPending}
-            onClick={() => saveMutation.mutate()}
-          >
-            Save Order Planning Sheet
-          </Button>
+          canEditIe ? (
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saveMutation.isPending}
+              onClick={() => saveMutation.mutate()}
+            >
+              Save Order Planning Sheet
+            </Button>
+          ) : (
+            <Tag color="warning" style={{ margin: 0, padding: '4px 10px' }}>
+              OB &amp; Thread: View Only (IE / Admin)
+            </Tag>
+          )
         }
       >
         {loadingDetail && !detailData ? (
@@ -1435,6 +1456,79 @@ export const PlanningManagementPage: React.FC = () => {
                   <Statistic title="Total SMV" value={liveTotalSmv} suffix="min" valueStyle={{ fontSize: 18 }} />
                 </Col>
               </Row>
+
+              {/* Projected Target & Expected Daily Capacity Range */}
+              {(() => {
+                const ops = Math.max(1, Number(sewingForm.assignedOperators) || 25);
+                const mins = Math.max(60, Number(sewingForm.shiftMinutes) || 480);
+                const autoMin = liveTotalSmv > 0 ? Math.max(100, Math.round((ops * mins * 0.35) / liveTotalSmv)) : 0;
+                const autoMax = liveTotalSmv > 0 ? Math.max(200, Math.round((ops * mins * 0.8) / liveTotalSmv)) : 0;
+                const showMin = expectedCapMin > 0 ? expectedCapMin : autoMin;
+                const showMax = expectedCapMax > 0 ? expectedCapMax : autoMax;
+                return (
+                  <Row
+                    gutter={[12, 8]}
+                    align="middle"
+                    style={{
+                      marginTop: 10,
+                      paddingTop: 10,
+                      borderTop: '1px solid #E2E8F0',
+                    }}
+                  >
+                    <Col xs={24} sm={7} md={5}>
+                      <div style={{ fontSize: 11, color: '#64748B', marginBottom: 3 }}>Projection Date</div>
+                      <Input
+                        size="small"
+                        type="date"
+                        disabled={!canEditIe}
+                        value={projectionDate}
+                        onChange={(e) => setProjectionDate(e.target.value)}
+                      />
+                    </Col>
+                    <Col xs={12} sm={5} md={4}>
+                      <div style={{ fontSize: 11, color: '#64748B', marginBottom: 3 }}>Expected Min (pcs/day)</div>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={20000}
+                        disabled={!canEditIe}
+                        style={{ width: '100%' }}
+                        value={expectedCapMin || undefined}
+                        placeholder={autoMin ? String(autoMin) : 'e.g. 300'}
+                        onChange={(v) => setExpectedCapMin(Number(v) || 0)}
+                      />
+                    </Col>
+                    <Col xs={12} sm={5} md={4}>
+                      <div style={{ fontSize: 11, color: '#64748B', marginBottom: 3 }}>Expected Max (pcs/day)</div>
+                      <InputNumber
+                        size="small"
+                        min={0}
+                        max={20000}
+                        disabled={!canEditIe}
+                        style={{ width: '100%' }}
+                        value={expectedCapMax || undefined}
+                        placeholder={autoMax ? String(autoMax) : 'e.g. 900'}
+                        onChange={(v) => setExpectedCapMax(Number(v) || 0)}
+                      />
+                    </Col>
+                    <Col xs={24} sm={7} md={11}>
+                      <div style={{ fontSize: 11, color: '#64748B', marginBottom: 3 }}>Expected Style Daily Capacity</div>
+                      <Space wrap size={6}>
+                        <Tag color="geekblue" style={{ margin: 0, fontSize: 12.5, padding: '2px 10px' }}>
+                          {showMin > 0 && showMax > 0
+                            ? `${showMin.toLocaleString()}–${showMax.toLocaleString()} pcs / day`
+                            : 'Enter SMV to estimate'}
+                        </Tag>
+                        {projectionDate && (
+                          <Tag color="cyan" style={{ margin: 0 }}>
+                            Target Date: {projectionDate}
+                          </Tag>
+                        )}
+                      </Space>
+                    </Col>
+                  </Row>
+                );
+              })()}
             </Card>
 
             {/* Cloned Source Indicator */}
@@ -2248,17 +2342,14 @@ export const PlanningManagementPage: React.FC = () => {
 
                         {/* 3. Manpower Planning */}
                         <Card size="small" title="3. Manpower Planning (Live from Employee Master)">
-                          <Row gutter={[12, 12]}>
-                            <Col xs={12} md={4}><Statistic title="Required" value={sewRequiredManpower} valueStyle={{ fontSize: 17 }} /></Col>
-                            <Col xs={12} md={4}><Statistic title="Available" value={manpowerSummary.availableOperators} valueStyle={{ fontSize: 17, color: '#16A34A' }} /></Col>
-                            <Col xs={12} md={4}><Statistic title="Skilled Ops" value={manpowerSummary.skilledOperators} valueStyle={{ fontSize: 17 }} /></Col>
-                            <Col xs={12} md={4}><Statistic title="Helpers" value={manpowerSummary.helperCount} valueStyle={{ fontSize: 17 }} /></Col>
-                            <Col xs={12} md={4}><Statistic title="Supervisors" value={manpowerSummary.supervisorCount} valueStyle={{ fontSize: 17 }} /></Col>
-                            <Col xs={12} md={4}>
+                          <Row gutter={[16, 12]}>
+                            <Col xs={24} sm={8}><Statistic title="Required" value={sewRequiredManpower} valueStyle={{ fontSize: 18 }} /></Col>
+                            <Col xs={24} sm={8}><Statistic title="Available" value={manpowerSummary.availableOperators} valueStyle={{ fontSize: 18, color: '#16A34A' }} /></Col>
+                            <Col xs={24} sm={8}>
                               <Statistic
                                 title="Shortage"
                                 value={sewManpowerShortage}
-                                valueStyle={{ fontSize: 17, color: sewManpowerShortage > 0 ? '#E11D48' : '#16A34A' }}
+                                valueStyle={{ fontSize: 18, color: sewManpowerShortage > 0 ? '#E11D48' : '#16A34A' }}
                               />
                             </Col>
                           </Row>
@@ -2429,26 +2520,10 @@ export const PlanningManagementPage: React.FC = () => {
                           />
                         </Card>
 
-                        {/* 7. Operation-wise Allocation */}
-                        <Card size="small" title="7. Operation-wise Allocation (from OB / SMV)">
-                          <Table
-                            size="small"
-                            pagination={false}
-                            rowKey={(_, i) => String(i)}
-                            dataSource={smvRows.length > 0 ? smvRows : operations}
-                            locale={{ emptyText: 'Clone or add operations in Tab 1 / 2 to populate operation allocation.' }}
-                            columns={[
-                              { title: 'Operation', render: (_: any, r: any) => r.operationName || '—' },
-                              { title: 'SAM (min)', width: 100, render: (_: any, r: any) => r.sam ?? '—' },
-                              { title: 'Machine', width: 160, render: (_: any, r: any) => <Tag color="blue">{r.machine || r.machineName || '—'}</Tag> },
-                            ]}
-                          />
-                        </Card>
-
-                        {/* 8. Final Summary */}
+                        {/* 7. Final Summary */}
                         <Card
                           size="small"
-                          title="8. Final Sewing Plan Summary"
+                          title="7. Final Sewing Plan Summary"
                           style={{ background: '#EFF6FF', border: '1px solid #BFDBFE' }}
                           extra={
                             <Button
@@ -2486,11 +2561,17 @@ export const PlanningManagementPage: React.FC = () => {
                             >
                               Template
                             </Button>
-                            <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleLinePlanUpload}>
-                              <Button type="primary" ghost icon={<UploadOutlined />} loading={uploadingLinePlan}>
-                                Upload Line Plan
-                              </Button>
-                            </Upload>
+                            {canEditIe ? (
+                              <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleLinePlanUpload}>
+                                <Button type="primary" ghost icon={<UploadOutlined />} loading={uploadingLinePlan}>
+                                  Upload Line Plan
+                                </Button>
+                              </Upload>
+                            ) : (
+                              <Tag color="warning" style={{ margin: 0 }}>
+                                Upload: IE / Admin Only
+                              </Tag>
+                            )}
                           </Space>
                         </div>
                       </Space>

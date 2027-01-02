@@ -55,6 +55,7 @@ export const GanttPage: React.FC = () => {
   const canControl = user?.role === 'Admin' || user?.role === 'PPC Manager';
 
   const [viewMode, setViewMode] = useState<'line' | 'order'>('line');
+  const [dateScope, setDateScope] = useState<'current' | 'older'>('current');
   const [queueSearch, setQueueSearch] = useState('');
   const [queueStatus, setQueueStatus] = useState<'All' | 'Draft' | 'Approved' | 'Locked'>('All');
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
@@ -163,13 +164,31 @@ export const GanttPage: React.FC = () => {
     }
     allDates.sort();
     const todayIso = new Date().toISOString().slice(0, 10);
-    const startStr = allDates[0] || todayIso;
-    const endStr = allDates[allDates.length - 1] || startStr;
+    const cutoffDt = new Date(`${todayIso}T00:00:00Z`);
+    cutoffDt.setUTCDate(cutoffDt.getUTCDate() - 60);
+    const cutoffIso = cutoffDt.toISOString().slice(0, 10);
+
+    const recentDates = allDates.filter((d) => d >= cutoffIso);
+    const olderDates = allDates.filter((d) => d < cutoffIso);
+
+    let startStr = todayIso;
+    let endStr = todayIso;
+    if (dateScope === 'older' && olderDates.length > 0) {
+      startStr = olderDates[0];
+      endStr = olderDates[olderDates.length - 1];
+    } else if (recentDates.length > 0) {
+      startStr = recentDates[0] < todayIso ? recentDates[0] : todayIso;
+      endStr = recentDates[recentDates.length - 1];
+    } else {
+      startStr = allDates[0] || todayIso;
+      endStr = allDates[allDates.length - 1] || startStr;
+    }
+
     const startDt = new Date(`${startStr}T00:00:00Z`);
     startDt.setUTCDate(startDt.getUTCDate() - 2);
     const endDt = new Date(`${endStr}T00:00:00Z`);
     const span = Math.ceil((endDt.getTime() - startDt.getTime()) / 86400000) + 5;
-    const totalDays = Math.min(60, Math.max(32, span));
+    const totalDays = Math.min(90, Math.max(32, span));
     const arr: Array<{ iso: string; dow: string; day: string; mon: string; isSun: boolean }> = [];
     const cur = new Date(startDt.getTime());
     for (let i = 0; i < totalDays; i++) {
@@ -184,7 +203,7 @@ export const GanttPage: React.FC = () => {
       cur.setUTCDate(cur.getUTCDate() + 1);
     }
     return arr;
-  }, [plans]);
+  }, [plans, dateScope]);
 
   const COL_W = 42;
   const effPct = selectedPlan
@@ -270,6 +289,15 @@ export const GanttPage: React.FC = () => {
               ? `Inspector · ${selectedPlan.orderId?.internalOrderNo || ''}`
               : 'Plan Inspector'}
           </Button>
+          <Segmented
+            size="small"
+            value={dateScope}
+            onChange={(v) => setDateScope(v as 'current' | 'older')}
+            options={[
+              { value: 'current', label: 'Current (2027)' },
+              { value: 'older', label: 'Older (2026)' },
+            ]}
+          />
           <Segmented
             size="small"
             value={viewMode}

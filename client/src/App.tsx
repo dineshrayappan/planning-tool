@@ -18,6 +18,7 @@ import { PlanningManagementPage } from './pages/PlanningManagementPage';
 import { ProductionPage } from './pages/ProductionPage';
 import { CuttingBoardPage } from './pages/CuttingBoardPage';
 import { NotificationsPage } from './pages/NotificationsPage';
+import { ApprovalsPage } from './pages/ApprovalsPage';
 
 const Protected: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token } = useAuth();
@@ -42,6 +43,7 @@ export default function App() {
       <Route path="/gantt" element={<Protected><GanttPage /></Protected>} />
       <Route path="/actuals" element={<Protected><ActualsPage /></Protected>} />
       <Route path="/alerts" element={<Protected><NotificationsPage /></Protected>} />
+      <Route path="/approvals" element={<Protected><ApprovalsPage /></Protected>} />
       <Route path="/history" element={<Protected><HistoryPage /></Protected>} />
       <Route path="/reports" element={<Protected><ReportsPage /></Protected>} />
       <Route path="*" element={<Navigate to="/" replace />} />

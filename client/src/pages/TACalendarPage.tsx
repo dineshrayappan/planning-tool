@@ -8,7 +8,6 @@ import {
   Statistic,
   Input,
   Segmented,
-  Drawer,
   Modal,
   Space,
   Table,
@@ -78,6 +77,7 @@ export const TACalendarPage: React.FC = () => {
   const [seasonFilter, setSeasonFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'delayed' | 'ontime'>('all');
   const [activeCustom, setActiveCustom] = useState<{ order: any; stageIdx: number; draft: any } | null>(null);
+  const [activeStageInfo, setActiveStageInfo] = useState<{ order: any; stageIdx: number } | null>(null);
 
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -126,38 +126,86 @@ export const TACalendarPage: React.FC = () => {
     const merged: any[] = [];
     for (const o of allPmOrders as any[]) {
       const tna = tnaByOrderId.get(String(o._id));
+      const pp = o.planningProfile || {};
       const stages: any[] = tna?.stages
         ? tna.stages
         : [
             {
               stageId: 'direct-order',
               stageName: 'Order Creation',
-              vendorName: 'Internal',
+              vendorName: 'Internal (PPC)',
+              sentDate: o.orderDate || todayIso,
               plannedReceiveDate: o.orderDate || todayIso,
               actualReceiveDate: o.orderDate || todayIso,
               status: 'Received',
               delayDays: 0,
               isOverdue: false,
+              remarks: o.buyerPoNo ? `PO: ${o.buyerPoNo} · ${o.productCategory || ''} ${o.complexity ? `(${o.complexity})` : ''}`.trim() : 'Direct-to-sewing order created (no VAP stages).',
+              details: [
+                { label: 'Order No', value: o.internalOrderNo || '—' },
+                { label: 'Buyer PO No', value: o.buyerPoNo || '—' },
+                { label: 'Buyer', value: o.buyerName || '—' },
+                { label: 'Style', value: `${o.styleNo || '—'}${o.styleDescription ? ` — ${o.styleDescription}` : ''}` },
+                { label: 'Order Qty', value: `${(Number(o.totalQuantity) || 0).toLocaleString()} pcs` },
+                { label: 'Category / Complexity', value: `${o.productCategory || '—'} · ${o.complexity || 'Basic'}` },
+                { label: 'Season', value: o.season || 'Not Set' },
+                { label: 'Order Date', value: o.orderDate || '—' },
+                { label: 'Ship Date', value: o.shipmentDate || '—' },
+                { label: 'Total SMV', value: Number(pp.totalSmv) > 0 ? `${pp.totalSmv} min${pp.smvFromMaster ? ' (from OB Master)' : ''}` : '0 min (Missing OB/SMV)' },
+              ],
+              summary: 'Direct order route (Order → Cutting → Sewing). No VAP / Embroidery / Print vendor stages required.',
             },
             {
               stageId: 'direct-cutting',
               stageName: 'Cutting',
-              vendorName: o.planningProfile?.cuttingTableName || 'Internal Cutting',
-              plannedReceiveDate: o.planningProfile?.cuttingStartDate || '',
+              vendorName: pp.cuttingTableName || 'Internal Cutting',
+              sentDate: pp.cuttingStartDate || '',
+              plannedReceiveDate: pp.cuttingEndDate || pp.cuttingStartDate || '',
               actualReceiveDate: '',
               status: o.hasCuttingPlan ? 'Sent' : 'Pending',
               delayDays: 0,
               isOverdue: false,
+              remarks: o.hasCuttingPlan
+                ? `Scheduled on ${pp.cuttingTableName || 'Cutting Table'} (${pp.cuttingStartDate || '—'} to ${pp.cuttingEndDate || '—'})`
+                : 'Cutting plan not scheduled yet. Open Planning Mgmt → Cutting tab to assign table & dates.',
+              details: [
+                { label: 'Cutting Table', value: pp.cuttingTableName || 'Not Assigned' },
+                { label: 'Planned Start', value: pp.cuttingStartDate || 'Not Set' },
+                { label: 'Planned End', value: pp.cuttingEndDate || 'Not Set' },
+                { label: 'Order Qty', value: `${(Number(o.totalQuantity) || 0).toLocaleString()} pcs` },
+                { label: 'Rule Applied', value: 'ESSTEE Direct Order: 5 working days before Sewing Start' },
+                { label: 'Sewing Start', value: pp.sewingStartDate || 'Not Scheduled' },
+                { label: 'Plan Status', value: o.hasCuttingPlan ? 'Scheduled' : 'Pending Plan' },
+              ],
+              summary: o.hasCuttingPlan
+                ? 'Cut panels must finish before Sewing Start so the sewing line never waits for panels.'
+                : 'Cutting is still pending. Assign a Cutting Table and start/end dates in Planning Mgmt.',
             },
             {
               stageId: 'direct-sewing',
               stageName: 'Sewing',
-              vendorName: o.planningProfile?.sewingLineName || 'Internal Sewing',
-              plannedReceiveDate: o.planningProfile?.sewingStartDate || o.shipmentDate || '',
+              vendorName: pp.sewingLineName || 'Internal Sewing',
+              sentDate: pp.sewingStartDate || '',
+              plannedReceiveDate: pp.sewingEndDate || pp.sewingStartDate || o.shipmentDate || '',
               actualReceiveDate: '',
               status: o.hasSewingPlan ? 'Sent' : 'Pending',
               delayDays: 0,
               isOverdue: false,
+              remarks: o.hasSewingPlan
+                ? `Assigned to ${pp.sewingLineName || 'Line'} (${pp.sewingStartDate || '—'} to ${pp.sewingEndDate || '—'})`
+                : 'Sewing plan not scheduled yet. Open Planning Mgmt → Sewing tab or Production Gantt to assign a line.',
+              details: [
+                { label: 'Sewing Line', value: pp.sewingLineName || 'Not Assigned' },
+                { label: 'Planned Start', value: pp.sewingStartDate || 'Not Set' },
+                { label: 'Planned End', value: pp.sewingEndDate || 'Not Set' },
+                { label: 'Ship Date', value: o.shipmentDate || '—' },
+                { label: 'Order Qty', value: `${(Number(o.totalQuantity) || 0).toLocaleString()} pcs` },
+                { label: 'Total SMV', value: Number(pp.totalSmv) > 0 ? `${pp.totalSmv} min` : '0 min' },
+                { label: 'Plan Status', value: o.hasSewingPlan ? 'Scheduled' : 'Pending Plan' },
+              ],
+              summary: o.hasSewingPlan
+                ? 'Track daily progress on Production Gantt, Quick View sheet, and Live Floor IoT Actuals.'
+                : 'Sewing line is not assigned yet. Drag from Upcoming Styles in Production or schedule in Planning Mgmt.',
             },
           ];
 
@@ -173,12 +221,17 @@ export const TACalendarPage: React.FC = () => {
       merged.push({
         orderId: String(o._id),
         internalOrderNo: o.internalOrderNo,
+        buyerPoNo: o.buyerPoNo || '',
         buyerName: o.buyerName || 'Unknown',
         styleNo: o.styleNo || '—',
         styleName: o.styleDescription || '',
+        productCategory: o.productCategory || '',
+        complexity: o.complexity || 'Basic',
+        orderDate: o.orderDate || '',
         season: o.season || 'Not Set',
         totalQuantity: Number(o.totalQuantity) || 0,
         shipmentDate: o.shipmentDate || '',
+        totalSmv: Number(pp.totalSmv) || 0,
         hasCustomTna: Boolean(tna),
         stages,
         delayedStageCount: delayedStages.length,
@@ -396,16 +449,32 @@ export const TACalendarPage: React.FC = () => {
 
     return (
       <div
-        onClick={() => ord.hasCustomTna && setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })}
-        title={ord.hasCustomTna ? `Click to update ${st.stageName}` : `${st.stageName} (Direct Order)`}
+        onClick={() =>
+          ord.hasCustomTna
+            ? setActiveCustom({ order: ord, stageIdx: idx, draft: { ...st } })
+            : setActiveStageInfo({ order: ord, stageIdx: idx })
+        }
+        title={
+          ord.hasCustomTna
+            ? `Click to view & update ${st.stageName}`
+            : `Click to view ${st.stageName} details`
+        }
         style={{
           background: bg,
           border: `1px solid ${border}`,
+          borderRadius: 6,
           padding: '4px 7px',
-          cursor: ord.hasCustomTna ? 'pointer' : 'default',
+          cursor: 'pointer',
           textAlign: 'center',
           lineHeight: 1.25,
           minWidth: 96,
+          transition: 'transform 0.12s ease, box-shadow 0.12s ease',
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.boxShadow = '0 2px 8px rgba(15, 76, 92, 0.16)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.boxShadow = 'none';
         }}
       >
         <div style={{ fontSize: 10.5, fontWeight: 700, color: accent, whiteSpace: 'nowrap' }}>{shortLbl}</div>
@@ -703,8 +772,12 @@ export const TACalendarPage: React.FC = () => {
                 fixed: 'left',
                 width: 170,
                 render: (_: any, r: any) => (
-                  <div>
-                    <strong style={{ color: '#0F172A' }}>{r.internalOrderNo}</strong>
+                  <div
+                    onClick={() => setActiveStageInfo({ order: r, stageIdx: 0 })}
+                    title="Click to view brief stage details"
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <strong style={{ color: '#0F4C5C' }}>{r.internalOrderNo}</strong>
                     <div style={{ fontSize: 11, color: '#475569' }}>{r.styleNo} · {r.buyerName}</div>
                   </div>
                 ),
@@ -765,69 +838,348 @@ export const TACalendarPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Edit Custom T&A Stage Drawer */}
-      <Drawer
-        open={Boolean(activeCustom)}
-        onClose={() => setActiveCustom(null)}
-        width={420}
-        title={
-          activeCustom
-            ? `${activeCustom.order.internalOrderNo} — ${activeCustom.draft.stageName}`
-            : 'Update Stage'
+      {/* Stage Brief Details Modal (Direct Orders + All-Stage Quick Switcher) */}
+      <Modal
+        centered
+        open={Boolean(activeStageInfo)}
+        onCancel={() => setActiveStageInfo(null)}
+        footer={
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+            <Typography.Text style={{ fontSize: 12, color: '#64748B' }}>
+              Click any stage pill above to switch stage details.
+            </Typography.Text>
+            <Space>
+              {activeStageInfo?.order?.hasCustomTna && (
+                <Button
+                  type="primary"
+                  onClick={() => {
+                    const { order, stageIdx } = activeStageInfo;
+                    const st = order.stages?.[stageIdx];
+                    setActiveStageInfo(null);
+                    if (st) setActiveCustom({ order, stageIdx, draft: { ...st } });
+                  }}
+                >
+                  Edit This Stage
+                </Button>
+              )}
+              <Button onClick={() => setActiveStageInfo(null)}>Close</Button>
+            </Space>
+          </div>
         }
-        extra={
+        width={680}
+        title={
+          activeStageInfo ? (
+            <div>
+              <span style={{ color: '#0F4C5C', fontWeight: 700 }}>
+                {activeStageInfo.order.internalOrderNo} — {activeStageInfo.order.styleNo}
+              </span>
+              <span style={{ fontSize: 12, color: '#64748B', fontWeight: 400, marginLeft: 10 }}>
+                {activeStageInfo.order.buyerName} · {activeStageInfo.order.totalQuantity.toLocaleString()} pcs · Ship{' '}
+                {activeStageInfo.order.shipmentDate || '—'}
+              </span>
+            </div>
+          ) : (
+            'Stage Details'
+          )
+        }
+      >
+        {activeStageInfo && (() => {
+          const ord = activeStageInfo.order;
+          const stages: any[] = ord.stages || [];
+          const idx = Math.min(activeStageInfo.stageIdx, Math.max(0, stages.length - 1));
+          const st = stages[idx];
+          if (!st) return <Empty description="No stage details available." />;
+
+          const isDelayed = st.status === 'Not Received' || st.isOverdue;
+          const isDone = st.status === 'Received';
+          const isSent = st.status === 'Sent';
+          const tagColor = isDelayed ? 'error' : isDone ? 'success' : isSent ? 'processing' : 'default';
+          const statusLabel = isDelayed
+            ? 'Delayed'
+            : isDone
+            ? 'Received / Completed'
+            : isSent
+            ? 'In Progress / Scheduled'
+            : 'Pending';
+
+          const detailRows: Array<{ label: string; value: string }> =
+            Array.isArray(st.details) && st.details.length > 0
+              ? st.details
+              : [
+                  { label: 'Stage Name', value: st.stageName || '—' },
+                  { label: 'Vendor / Dept', value: st.vendorName || 'Internal' },
+                  { label: 'Sent Date', value: st.sentDate || '—' },
+                  { label: 'Planned Receive', value: st.plannedReceiveDate || '—' },
+                  { label: 'Actual Receive', value: st.actualReceiveDate || 'Not Received Yet' },
+                  { label: 'Delay / Ageing', value: st.delayDays > 0 ? `${st.delayDays} day(s) late` : st.isOverdue ? `${calcAgeingDays(st.plannedReceiveDate || '', todayIso)} day(s) overdue` : '0 days' },
+                  { label: 'Order Qty', value: `${(ord.totalQuantity || 0).toLocaleString()} pcs` },
+                  { label: 'Remarks', value: st.remarks || '—' },
+                ];
+
+          return (
+            <Space direction="vertical" size={14} style={{ width: '100%' }}>
+              {/* Clickable stage strip */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {stages.map((s: any, i: number) => {
+                  const selected = i === idx;
+                  const sDelayed = s.status === 'Not Received' || s.isOverdue;
+                  return (
+                    <div
+                      key={s.stageId || i}
+                      onClick={() => setActiveStageInfo({ order: ord, stageIdx: i })}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 999,
+                        cursor: 'pointer',
+                        fontSize: 12,
+                        fontWeight: selected ? 700 : 500,
+                        background: selected ? '#0F4C5C' : sDelayed ? '#FFF1F2' : '#F1F5F9',
+                        color: selected ? '#FFFFFF' : sDelayed ? '#BE123C' : '#334155',
+                        border: selected ? '1px solid #0F4C5C' : sDelayed ? '1px solid #FDA4AF' : '1px solid #E2E8F0',
+                      }}
+                    >
+                      {i + 1}. {s.stageName}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Active Stage Header Banner */}
+              <div
+                style={{
+                  background: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  borderLeft: `4px solid ${isDelayed ? '#BE123C' : isDone ? '#15803D' : '#0F4C5C'}`,
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: '#0F172A' }}>
+                    Stage {idx + 1}: {st.stageName}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748B' }}>
+                    Owner / Dept: {st.vendorName || 'Internal'}
+                  </div>
+                </div>
+                <Tag color={tagColor} style={{ margin: 0, fontSize: 12, paddingInline: 10, borderRadius: 999 }}>
+                  {statusLabel}
+                </Tag>
+              </div>
+
+              {/* Structured Brief Details — Clean Responsive Tile Grid (no cramped wrapping) */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                  gap: 8,
+                }}
+              >
+                {detailRows.map((d) => (
+                  <div
+                    key={d.label}
+                    style={{
+                      background: '#F8FAFC',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        color: '#64748B',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.03em',
+                        marginBottom: 2,
+                      }}
+                    >
+                      {d.label}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 13,
+                        fontWeight: 600,
+                        color: '#0F172A',
+                        lineHeight: 1.35,
+                        wordBreak: 'break-word',
+                      }}
+                    >
+                      {d.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {(st.summary || st.remarks) && (
+                <Alert
+                  type={isDelayed ? 'error' : isDone ? 'success' : 'info'}
+                  showIcon
+                  message={st.summary || 'Stage Note'}
+                  description={st.remarks || undefined}
+                />
+              )}
+            </Space>
+          );
+        })()}
+      </Modal>
+
+      {/* Compact Centered Edit Custom T&A Stage Modal (clean grid, zero cramped wrapping) */}
+      <Modal
+        centered
+        open={Boolean(activeCustom)}
+        onCancel={() => setActiveCustom(null)}
+        width={600}
+        bodyStyle={{ padding: '14px 18px 16px' }}
+        title={
+          activeCustom ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingRight: 24 }}>
+              <span style={{ color: '#0F4C5C', fontWeight: 700, fontSize: 15 }}>
+                {activeCustom.order.internalOrderNo} — {activeCustom.draft.stageName}
+              </span>
+              <Tag
+                color={
+                  activeCustom.draft.delayDays > 0 || activeCustom.draft.isOverdue || activeCustom.draft.status === 'Not Received'
+                    ? 'error'
+                    : activeCustom.draft.status === 'Received'
+                    ? 'success'
+                    : 'default'
+                }
+                style={{ margin: 0, borderRadius: 999, fontSize: 11.5 }}
+              >
+                {activeCustom.draft.delayDays > 0 || activeCustom.draft.isOverdue
+                  ? `${activeCustom.draft.delayDays || calcAgeingDays(activeCustom.draft.plannedReceiveDate || '', todayIso)}d Late`
+                  : activeCustom.draft.status === 'Received'
+                  ? 'On Time'
+                  : 'On Track'}
+              </Tag>
+            </div>
+          ) : (
+            'Update Stage'
+          )
+        }
+        footer={[
+          <Button key="cancel" onClick={() => setActiveCustom(null)}>
+            Cancel
+          </Button>,
           <Button
+            key="save"
             type="primary"
             loading={updateCustomStageMutation.isPending}
             onClick={() => updateCustomStageMutation.mutate()}
           >
             Save Stage
-          </Button>
-        }
+          </Button>,
+        ]}
       >
         {activeCustom && (
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
-            <Alert
-              type="info"
-              showIcon
-              message={`Planned Receive: ${activeCustom.draft.plannedReceiveDate || '—'} · Vendor: ${activeCustom.draft.vendorName || 'Internal'}`}
-            />
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Status</div>
-              <Select
-                style={{ width: '100%' }}
-                value={activeCustom.draft.status}
-                onChange={(v) =>
-                  setActiveCustom({
-                    ...activeCustom,
-                    draft: { ...activeCustom.draft, status: v },
-                  })
-                }
-                options={[
-                  { value: 'Pending', label: 'Pending' },
-                  { value: 'Sent', label: 'Sent / In Progress' },
-                  { value: 'Received', label: 'Received' },
-                  { value: 'Not Received', label: 'Not Received (Delayed)' },
-                ]}
-              />
+          <Space direction="vertical" size={14} style={{ width: '100%' }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gap: 8,
+              }}
+            >
+              {[
+                { label: 'Order / Style', value: `${activeCustom.order.internalOrderNo} · ${activeCustom.order.styleNo}` },
+                { label: 'Buyer / Qty', value: `${activeCustom.order.buyerName} · ${activeCustom.order.totalQuantity.toLocaleString()} pcs` },
+                { label: 'Vendor / Dept', value: activeCustom.draft.vendorName || 'Internal' },
+                { label: 'Sent Date', value: activeCustom.draft.sentDate || '—' },
+                { label: 'Planned Receive', value: activeCustom.draft.plannedReceiveDate || '—' },
+                {
+                  label: 'Delay / Ageing',
+                  value:
+                    activeCustom.draft.delayDays > 0 || activeCustom.draft.isOverdue
+                      ? `${activeCustom.draft.delayDays || calcAgeingDays(activeCustom.draft.plannedReceiveDate || '', todayIso)} day(s) late`
+                      : 'On Track (0d)',
+                  danger: Boolean(activeCustom.draft.delayDays > 0 || activeCustom.draft.isOverdue),
+                },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  style={{
+                    background: item.danger ? '#FEF2F2' : '#F8FAFC',
+                    border: `1px solid ${item.danger ? '#FECACA' : '#E2E8F0'}`,
+                    borderRadius: 10,
+                    padding: '9px 11px',
+                    minWidth: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: item.danger ? '#B91C1C' : '#64748B',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.03em',
+                      marginBottom: 3,
+                    }}
+                  >
+                    {item.label}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: item.danger ? '#991B1B' : '#0F172A',
+                      lineHeight: 1.3,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                    title={item.value}
+                  >
+                    {item.value}
+                  </div>
+                </div>
+              ))}
             </div>
+            <Row gutter={[12, 12]}>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Status</div>
+                <Select
+                  style={{ width: '100%' }}
+                  value={activeCustom.draft.status}
+                  onChange={(v) =>
+                    setActiveCustom({
+                      ...activeCustom,
+                      draft: { ...activeCustom.draft, status: v },
+                    })
+                  }
+                  options={[
+                    { value: 'Pending', label: 'Pending' },
+                    { value: 'Sent', label: 'Sent / In Progress' },
+                    { value: 'Received', label: 'Received' },
+                    { value: 'Not Received', label: 'Not Received (Delayed)' },
+                  ]}
+                />
+              </Col>
+              <Col xs={24} sm={12}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Actual Receive Date</div>
+                <Input
+                  type="date"
+                  value={activeCustom.draft.actualReceiveDate || ''}
+                  onChange={(e) =>
+                    setActiveCustom({
+                      ...activeCustom,
+                      draft: { ...activeCustom.draft, actualReceiveDate: e.target.value },
+                    })
+                  }
+                />
+              </Col>
+            </Row>
             <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Actual Receive Date</div>
-              <Input
-                type="date"
-                value={activeCustom.draft.actualReceiveDate || ''}
-                onChange={(e) =>
-                  setActiveCustom({
-                    ...activeCustom,
-                    draft: { ...activeCustom.draft, actualReceiveDate: e.target.value },
-                  })
-                }
-              />
-            </div>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>Remarks</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Remarks</div>
               <Input.TextArea
-                rows={3}
+                rows={2}
+                placeholder="Add vendor note or delay reason..."
                 value={activeCustom.draft.remarks || ''}
                 onChange={(e) =>
                   setActiveCustom({
@@ -839,7 +1191,7 @@ export const TACalendarPage: React.FC = () => {
             </div>
           </Space>
         )}
-      </Drawer>
+      </Modal>
     </Space>
   );
 };

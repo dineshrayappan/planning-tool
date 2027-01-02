@@ -81,7 +81,7 @@ router.get('/smv-styles', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/smv-styles', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+router.post('/smv-styles', requireAuth, requireRole('Admin', 'IE'), async (req, res) => {
   try {
     const { styleNo, styleName, productCategory, complexity, rows = [] } = req.body;
     if (!styleNo || !styleName || !productCategory || !complexity) {
@@ -121,7 +121,7 @@ router.post('/smv-styles', requireAuth, requireRole('Admin', 'PPC Manager', 'Pla
   }
 });
 
-router.put('/smv-styles/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+router.put('/smv-styles/:id', requireAuth, requireRole('Admin', 'IE'), async (req, res) => {
   try {
     const id = new mongoose.Types.ObjectId(String(req.params.id));
     const { styleNo, styleName, productCategory, complexity, rows } = req.body;
@@ -186,7 +186,7 @@ router.get('/operations', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/operations', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+router.post('/operations', requireAuth, requireRole('Admin', 'IE'), async (req, res) => {
   try {
     const { operationName, machineName } = req.body;
     if (!operationName || !machineName) {
@@ -259,7 +259,7 @@ router.get('/ob-charts', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/ob-charts', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+router.post('/ob-charts', requireAuth, requireRole('Admin', 'IE'), async (req, res) => {
   try {
     const b = req.body;
     if (!b.styleNo) {
@@ -295,6 +295,23 @@ router.post('/ob-charts', requireAuth, requireRole('Admin', 'PPC Manager', 'Plan
       target100: Number(b.target100) || 0,
       target70: Number(b.target70) || 0,
       targetHr70: Number(b.targetHr70) || 0,
+      projectionDate: String(b.projectionDate || '').trim(),
+      expectedCapacityMin: (() => {
+        const v = Number(b.expectedCapacityMin);
+        if (v > 0) return Math.round(v);
+        const smv = Number(b.totalSmv) || 0;
+        const ops = Number(b.noOfOperators) || 16;
+        const wm = Number(b.workingMin) || 600;
+        return smv > 0 ? Math.max(100, Math.round((ops * wm * 0.35) / smv)) : 0;
+      })(),
+      expectedCapacityMax: (() => {
+        const v = Number(b.expectedCapacityMax);
+        if (v > 0) return Math.round(v);
+        const smv = Number(b.totalSmv) || 0;
+        const ops = Number(b.noOfOperators) || 16;
+        const wm = Number(b.workingMin) || 600;
+        return smv > 0 ? Math.max(200, Math.round((ops * wm * 0.8) / smv)) : 0;
+      })(),
       balancedEffPct: Number(b.balancedEffPct) || 0,
       allocWsTotal: Number(b.allocWsTotal) || 0,
       allocMcTotal: Number(b.allocMcTotal) || 0,
@@ -326,7 +343,7 @@ router.post('/ob-charts', requireAuth, requireRole('Admin', 'PPC Manager', 'Plan
   }
 });
 
-router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'Planner'), async (req, res) => {
+router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'IE'), async (req, res) => {
   try {
     const id = new mongoose.Types.ObjectId(String(req.params.id));
     const b = req.body;
@@ -338,6 +355,7 @@ router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'P
       'allocWsTotal', 'allocMcTotal', 'needleTotalCm', 'looperTotalCm', 'totalConsumptionCm',
       'bodyTotalM', 'contrastTotalM', 'estimatedCones5000m', 'machineSummary', 'gradeSummary',
       'efficiencyTargets', 'threadFactors', 'cuttingOb',
+      'projectionDate', 'expectedCapacityMin', 'expectedCapacityMax',
     ];
     const update: Record<string, any> = { updatedAt: new Date() };
     for (const key of allowed) {
@@ -367,7 +385,7 @@ router.put('/ob-charts/:id', requireAuth, requireRole('Admin', 'PPC Manager', 'P
 router.post(
   '/ob-charts/preview-excel',
   requireAuth,
-  requireRole('Admin', 'PPC Manager', 'Planner'),
+  requireRole('Admin', 'IE'),
   upload.single('file'),
   async (req, res) => {
     try {
@@ -400,7 +418,7 @@ router.post(
 router.post(
   '/ob-charts/import-excel',
   requireAuth,
-  requireRole('Admin', 'PPC Manager', 'Planner'),
+  requireRole('Admin', 'IE'),
   upload.single('file'),
   async (req, res) => {
     try {

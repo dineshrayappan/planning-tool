@@ -55,6 +55,18 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const unreadCritical = Number(notifDigest?.kpis?.unreadCriticalCount) || 0;
   const unreadTotal = Number(notifDigest?.kpis?.unreadCount) || 0;
 
+  const { data: extPending } = useQuery({
+    queryKey: ['extensions-pending-count'],
+    queryFn: async () => (await api.get('/extensions/pending-count')).data,
+    staleTime: 30 * 1000,
+  });
+  const { data: otPending } = useQuery({
+    queryKey: ['overtime-pending-count'],
+    queryFn: async () => (await api.get('/overtime/pending-count')).data,
+    staleTime: 30 * 1000,
+  });
+  const pendingApprovalsCount = (Number(extPending?.count) || 0) + (Number(otPending?.count) || 0);
+
   if (isMobileScreen && !forceDesktop) {
     return <MobileExecutivePage onSwitchToDesktop={() => setForceDesktop(true)} />;
   }
@@ -71,6 +83,15 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
     { key: '/gantt', icon: <BarChartOutlined />, label: 'Planner Studio' },
     { key: '/actuals', icon: <CheckSquareOutlined />, label: 'Actuals' },
     { key: '/alerts', icon: <BellOutlined />, label: 'Alerts' },
+    {
+      key: '/approvals',
+      icon: (
+        <Badge count={pendingApprovalsCount} size="small" offset={[4, 0]}>
+          <CheckSquareOutlined />
+        </Badge>
+      ),
+      label: pendingApprovalsCount > 0 ? `Approvals (${pendingApprovalsCount})` : 'Approvals',
+    },
     { key: '/history', icon: <HistoryOutlined />, label: 'History' },
     { key: '/reports', icon: <LineChartOutlined />, label: 'Reports' },
   ];

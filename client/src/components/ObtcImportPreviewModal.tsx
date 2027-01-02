@@ -93,6 +93,9 @@ export const ObtcImportPreviewModal: React.FC<ObtcImportPreviewModalProps> = ({
       factory: previewData.factory || 'UNIT 1',
       preparedOn: previewData.preparedOn || new Date().toISOString().slice(0, 10),
       preparedBy: previewData.preparedBy || '',
+      projectionDate: previewData.projectionDate || '',
+      expectedCapacityMin: Number(previewData.expectedCapacityMin) || 0,
+      expectedCapacityMax: Number(previewData.expectedCapacityMax) || 0,
       workingMin: Number(previewData.workingMin) || 600,
       noOfOperators: Number(previewData.noOfOperators) || 16,
       bodyAllowancePct: previewData.bodyAllowancePct ?? 20,
@@ -306,6 +309,17 @@ export const ObtcImportPreviewModal: React.FC<ObtcImportPreviewModalProps> = ({
         factory: header.factory,
         preparedOn: header.preparedOn,
         preparedBy: header.preparedBy,
+        projectionDate: header.projectionDate || '',
+        expectedCapacityMin:
+          Number(header.expectedCapacityMin) ||
+          (calc.totalSmv > 0
+            ? Math.max(100, Math.round(((Number(header.noOfOperators) || 16) * (Number(header.workingMin) || 600) * 0.35) / calc.totalSmv))
+            : 0),
+        expectedCapacityMax:
+          Number(header.expectedCapacityMax) ||
+          (calc.totalSmv > 0
+            ? Math.max(200, Math.round(((Number(header.noOfOperators) || 16) * (Number(header.workingMin) || 600) * 0.8) / calc.totalSmv))
+            : 0),
         workingMin: Number(header.workingMin) || 600,
         noOfOperators: Number(header.noOfOperators) || 16,
         allowanceFactor: Number((1 + (Number(header.bodyAllowancePct ?? 20) / 100)).toFixed(2)),
@@ -484,6 +498,32 @@ export const ObtcImportPreviewModal: React.FC<ObtcImportPreviewModalProps> = ({
               <div style={{ fontSize: 10.5, color: '#64748B' }}>Prepared By</div>
               <Input size="small" value={header.preparedBy} onChange={(e) => setHeader({ ...header, preparedBy: e.target.value })} />
             </Col>
+            <Col xs={12} md={4}>
+              <div style={{ fontSize: 10.5, color: '#0F4C5C', fontWeight: 600 }}>Projection Date</div>
+              <Input size="small" type="date" value={header.projectionDate || ''} onChange={(e) => setHeader({ ...header, projectionDate: e.target.value })} />
+            </Col>
+            <Col xs={8} md={3}>
+              <div style={{ fontSize: 10.5, color: '#0F4C5C', fontWeight: 600 }}>Cap Min (pcs/d)</div>
+              <InputNumber
+                size="small"
+                min={0}
+                style={{ width: '100%' }}
+                placeholder="e.g. 300"
+                value={header.expectedCapacityMin || undefined}
+                onChange={(v) => setHeader({ ...header, expectedCapacityMin: Number(v) || 0 })}
+              />
+            </Col>
+            <Col xs={8} md={3}>
+              <div style={{ fontSize: 10.5, color: '#0F4C5C', fontWeight: 600 }}>Cap Max (pcs/d)</div>
+              <InputNumber
+                size="small"
+                min={0}
+                style={{ width: '100%' }}
+                placeholder="e.g. 900"
+                value={header.expectedCapacityMax || undefined}
+                onChange={(v) => setHeader({ ...header, expectedCapacityMax: Number(v) || 0 })}
+              />
+            </Col>
           </Row>
 
           {/* Compact Live KPI Strip */}
@@ -495,6 +535,22 @@ export const ObtcImportPreviewModal: React.FC<ObtcImportPreviewModalProps> = ({
             <Tag style={{ margin: 0 }}>MCs: <strong>{calc.allocMcTotal}</strong></Tag>
             <Tag color="green" style={{ margin: 0 }}>Tgt @100%: <strong>{calc.target100}</strong></Tag>
             <Tag color="geekblue" style={{ margin: 0 }}>Tgt @70%: <strong>{calc.target70}</strong></Tag>
+            {(() => {
+              const ops = Number(header.noOfOperators) || 16;
+              const wm = Number(header.workingMin) || 600;
+              const lo = Number(header.expectedCapacityMin) || (calc.totalSmv > 0 ? Math.max(100, Math.round((ops * wm * 0.35) / calc.totalSmv)) : 0);
+              const hi = Number(header.expectedCapacityMax) || (calc.totalSmv > 0 ? Math.max(200, Math.round((ops * wm * 0.8) / calc.totalSmv)) : 0);
+              return lo > 0 && hi > 0 ? (
+                <Tag color="cyan" style={{ margin: 0 }}>
+                  Daily Cap: <strong>{lo.toLocaleString()}–{hi.toLocaleString()} pcs/d</strong>
+                </Tag>
+              ) : null;
+            })()}
+            {header.projectionDate && (
+              <Tag color="processing" style={{ margin: 0 }}>
+                Proj: <strong>{header.projectionDate}</strong>
+              </Tag>
+            )}
             <Tag style={{ margin: 0 }}>Body: <strong>{calc.bodyTotalM} m</strong></Tag>
             {calc.contrastTotalM > 0 && <Tag style={{ margin: 0 }}>Contrast: <strong>{calc.contrastTotalM} m</strong></Tag>}
             {calc.estimatedCones5000m > 0 && <Tag color="purple" style={{ margin: 0 }}>Cones: <strong>{calc.estimatedCones5000m}</strong></Tag>}

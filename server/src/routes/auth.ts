@@ -132,15 +132,23 @@ router.get('/audit-logs', requireAuth, requireRole('Admin', 'PPC Manager'), asyn
   res.json(logs);
 });
 
-// Admin-only one-click demo seed endpoint (useful on fresh cloud/Vercel deployments)
+// Protected Admin-only demo seed endpoint — NEVER wipes existing factory data.
 router.post('/seed-demo', requireAuth, requireRole('Admin'), async (req, res) => {
   try {
-    const result = await runSeed({ wipeExisting: true });
+    const result = await runSeed({ wipeExisting: false });
+    if (result.skipped) {
+      res.status(409).json({
+        error:
+          'Safety lock: database already contains live factory/order records. Demo seeding is blocked to prevent overwriting your data.',
+        skipped: true,
+      });
+      return;
+    }
     await logAudit({
       req,
       action: 'SEED_DEMO_DATA',
       entityType: 'System',
-      summary: `Loaded 20-entry demo dataset: ${JSON.stringify(result)}`,
+      summary: `Loaded 20-entry demo dataset (non-destructive): ${JSON.stringify(result)}`,
     });
     res.json({ ok: true, message: '20-entry demo dataset loaded successfully!', result });
   } catch (err: any) {

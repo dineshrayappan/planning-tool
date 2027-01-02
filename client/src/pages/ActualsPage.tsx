@@ -39,8 +39,12 @@ const HOURS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'h7', 'h8', 'h9', 'h10'];
 export const ActualsPage: React.FC = () => {
   const { selectedFactoryId } = useAuth();
   const queryClient = useQueryClient();
-  const [activeTab, setActiveTab] = useState<'monitoring' | 'actual'>('actual');
+  const [activeTab, setActiveTab] = useState<'monitoring' | 'actual' | 'changeovers'>('actual');
   const [open, setOpen] = useState(false);
+  const [completeModalOpen, setCompleteModalOpen] = useState(false);
+  const [changeoverModalOpen, setChangeoverModalOpen] = useState(false);
+  const [completeForm] = Form.useForm();
+  const [changeoverForm] = Form.useForm();
   const [form] = Form.useForm();
 
   // Live IoT filter state (matches Factovize Floor Wise Report)
@@ -58,6 +62,92 @@ export const ActualsPage: React.FC = () => {
   const { data: orders = [] } = useQuery({
     queryKey: ['orders'],
     queryFn: async () => (await api.get('/orders')).data,
+  });
+
+  const { data: sewingLines = [] } = useQuery({
+    queryKey: ['sewing-lines-changeover'],
+    queryFn: async () => (await api.get('/masters/sewing-lines')).data,
+  });
+
+  const { data: changeoverData, refetch: refetchChangeovers } = useQuery({
+    queryKey: ['changeovers'],
+    queryFn: async () => (await api.get('/changeovers')).data,
+  });
+  const changeoverLogs: any[] = changeoverData?.logs || [];
+
+  const invalidateAfterChangeover = () => {
+    queryClient.invalidateQueries({ queryKey: ['changeovers'] });
+    queryClient.invalidateQueries({ queryKey: ['orders'] });
+    queryClient.invalidateQueries({ queryKey: ['production-board'] });
+    queryClient.invalidateQueries({ queryKey: ['plans'] });
+    queryClient.invalidateQueries({ queryKey: ['notifications-digest'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  };
+
+  const detectIotMutation = useMutation({
+    mutationFn: async () => (await api.post('/changeovers/detect-iot')).data,
+    onSuccess: (res: any) => {
+      message.success(
+        `IoT scan done: ${res?.detectedChangeovers || 0} changeover(s), ${res?.detectedCompletions || 0} completion(s) detected.`
+      );
+      invalidateAfterChangeover();
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not scan IoT snapshots'),
+  });
+
+  const markCompleteMutation = useMutation({
+    mutationFn: async (vals: any) => {
+      const emails = String(vals.responsibleEmail || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (
+        await api.post('/changeovers/complete', {
+          orderId: vals.orderId,
+          lineName: vals.lineName,
+          completedQty: vals.completedQty !== undefined ? Number(vals.completedQty) : undefined,
+          responsibleEmails: emails.length > 0 ? emails : undefined,
+          notes: vals.notes || '',
+        })
+      ).data;
+    },
+    onSuccess: (res: any) => {
+      const flags = [res?.pushSent ? 'Push sent' : null, res?.emailSent ? 'Email sent' : null].filter(Boolean).join(', ');
+      message.success(`Style status saved!${flags ? ` (${flags})` : ' (In-App alert logged)'}`);
+      setCompleteModalOpen(false);
+      completeForm.resetFields();
+      invalidateAfterChangeover();
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not mark style completed'),
+  });
+
+  const logChangeoverMutation = useMutation({
+    mutationFn: async (vals: any) => {
+      const emails = String(vals.responsibleEmail || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return (
+        await api.post('/changeovers/changeover', {
+          lineName: vals.lineName,
+          fromOrderId: vals.fromOrderId,
+          toOrderId: vals.toOrderId,
+          completedQty: vals.completedQty !== undefined ? Number(vals.completedQty) : undefined,
+          changeoverMinutes: Number(vals.changeoverMinutes) || 0,
+          reason: vals.reason || '',
+          notes: vals.notes || '',
+          responsibleEmails: emails.length > 0 ? emails : undefined,
+        })
+      ).data;
+    },
+    onSuccess: (res: any) => {
+      const outcome = res?.log?.fromOutcome === 'Partial' ? ` (Previous flagged Partial: ${res?.log?.remainingQty} pcs left)` : '';
+      message.success(`Changeover logged & incoming style auto-started!${outcome}`);
+      setChangeoverModalOpen(false);
+      changeoverForm.resetFields();
+      invalidateAfterChangeover();
+    },
+    onError: (err: any) => message.error(err.response?.data?.error || 'Could not log changeover'),
   });
 
   // Fast load from saved DB snapshot ("IOT-Data") first — avoids blocking page open on external Factovize HTTP!
@@ -285,22 +375,41 @@ export const ActualsPage: React.FC = () => {
             Switch between Planned vs Actual monitoring and Live Factovize IoT floor output (auto-synced every 5 min into <code>IOT-Data</code>).
           </Typography.Text>
         </div>
-        {activeTab === 'monitoring' && (
-          <Space>
-            <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleExcelUpload}>
-              <Button icon={<UploadOutlined />}>Upload Actuals Excel</Button>
-            </Upload>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
-              Log Daily Output
-            </Button>
-          </Space>
-        )}
+        <Space wrap>
+          <Button
+            icon={<CloudSyncOutlined />}
+            loading={detectIotMutation.isPending}
+            onClick={() => detectIotMutation.mutate()}
+          >
+            Scan IoT
+          </Button>
+          <Button onClick={() => setCompleteModalOpen(true)}>
+            Mark Completed
+          </Button>
+          <Button
+            type="primary"
+            style={{ background: '#0F4C5C', borderColor: '#0F4C5C' }}
+            onClick={() => setChangeoverModalOpen(true)}
+          >
+            Log Changeover
+          </Button>
+          {activeTab === 'monitoring' && (
+            <>
+              <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleExcelUpload}>
+                <Button icon={<UploadOutlined />}>Upload Actuals Excel</Button>
+              </Upload>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
+                Log Daily Output
+              </Button>
+            </>
+          )}
+        </Space>
       </div>
 
       <Card className="stat-card">
         <Tabs
           activeKey={activeTab}
-          onChange={(k) => setActiveTab(k as 'monitoring' | 'actual')}
+          onChange={(k) => setActiveTab(k as 'monitoring' | 'actual' | 'changeovers')}
           items={[
             {
               key: 'monitoring',
@@ -468,36 +577,6 @@ export const ActualsPage: React.FC = () => {
                           </Card>
                         </Col>
                       </Row>
-
-                      {(insights.stoppageAlerts?.length > 0 ||
-                        insights.speedDropAlerts?.length > 0 ||
-                        insights.lateStartAlerts?.length > 0 ||
-                        insights.splitSuggestions?.length > 0) && (
-                        <Card size="small" style={{ background: '#FFFFFF', borderColor: '#E2E8F0' }}>
-                          <Space direction="vertical" size={6} style={{ width: '100%' }}>
-                            {(insights.lateStartAlerts || []).map((a: any, i: number) => (
-                              <Tag key={`late-${i}`} color="error" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
-                                <strong>{a.type === 'not_started' ? 'NOT STARTED:' : 'LATE START:'}</strong> {a.message}
-                              </Tag>
-                            ))}
-                            {(insights.stoppageAlerts || []).map((a: any, i: number) => (
-                              <Tag key={`stop-${i}`} color="error" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
-                                <strong>STOPPAGE:</strong> {a.message}
-                              </Tag>
-                            ))}
-                            {(insights.speedDropAlerts || []).map((a: any, i: number) => (
-                              <Tag key={`drop-${i}`} color="warning" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
-                                <strong>SPEED DROP:</strong> {a.message}
-                              </Tag>
-                            ))}
-                            {(insights.splitSuggestions || []).slice(0, 3).map((s: any, i: number) => (
-                              <Tag key={`split-${i}`} color="blue" style={{ padding: '3px 8px', whiteSpace: 'normal' }}>
-                                <strong>SUGGESTION:</strong> {s.message}
-                              </Tag>
-                            ))}
-                          </Space>
-                        </Card>
-                      )}
                     </Space>
                   )}
 
@@ -602,9 +681,222 @@ export const ActualsPage: React.FC = () => {
                 </Space>
               ),
             },
+            {
+              key: 'changeovers',
+              label: `Changeovers (${changeoverLogs.length})`,
+              children: (
+                <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <Space wrap size={8}>
+                      <Tag color={changeoverData?.fcmConfigured ? 'success' : 'default'} style={{ margin: 0 }}>
+                        Push (FCM): {changeoverData?.fcmConfigured ? 'Active' : 'Not Configured'}
+                      </Tag>
+                      <Tag color={changeoverData?.emailConfigured ? 'success' : 'warning'} style={{ margin: 0 }}>
+                        Email (SMTP): {changeoverData?.emailConfigured ? 'Active' : 'Add SMTP_* in Vercel'}
+                      </Tag>
+                    </Space>
+                    <Button size="small" icon={<ReloadOutlined />} onClick={() => refetchChangeovers()}>
+                      Refresh Log
+                    </Button>
+                  </div>
+                  <Table
+                    size="small"
+                    bordered
+                    rowKey="_id"
+                    dataSource={changeoverLogs}
+                    scroll={{ x: 940 }}
+                    pagination={{ pageSize: 10, hideOnSinglePage: true }}
+                    locale={{
+                      emptyText: (
+                        <Empty description="No style completions or changeovers yet. Use 'Log Changeover', 'Mark Completed', or 'Scan IoT'." />
+                      ),
+                    }}
+                    columns={[
+                      { title: 'Date', dataIndex: 'eventDate', width: 102, align: 'center' as const },
+                      {
+                        title: 'Event',
+                        dataIndex: 'eventType',
+                        width: 115,
+                        align: 'center' as const,
+                        render: (v: string) => (
+                          <Tag color={v === 'changeover' ? 'warning' : 'success'} style={{ margin: 0 }}>
+                            {v === 'changeover' ? 'Changeover' : 'Completed'}
+                          </Tag>
+                        ),
+                      },
+                      {
+                        title: 'Source',
+                        dataIndex: 'source',
+                        width: 90,
+                        align: 'center' as const,
+                        render: (v: string) => (
+                          <Tag color={v === 'iot' ? 'blue' : 'default'} style={{ margin: 0 }}>
+                            {v === 'iot' ? 'IoT Auto' : 'Manual'}
+                          </Tag>
+                        ),
+                      },
+                      { title: 'Line', dataIndex: 'lineName', width: 135 },
+                      {
+                        title: 'Style Flow',
+                        width: 245,
+                        render: (_: any, r: any) =>
+                          r.eventType === 'changeover' ? (
+                            <span>
+                              <strong>{r.fromStyleNo || '—'}</strong> → <strong style={{ color: '#0F4C5C' }}>{r.toStyleNo || '—'}</strong>
+                            </span>
+                          ) : (
+                            <strong>{r.fromOrderNo} · {r.fromStyleNo}</strong>
+                          ),
+                      },
+                      {
+                        title: 'Outgoing Status',
+                        width: 165,
+                        render: (_: any, r: any) =>
+                          r.fromOutcome === 'Partial' ? (
+                            <Tag color="error" style={{ margin: 0 }}>
+                              Partial · {(Number(r.remainingQty) || 0).toLocaleString()} left
+                            </Tag>
+                          ) : (
+                            <Tag color="success" style={{ margin: 0 }}>Completed 100%</Tag>
+                          ),
+                      },
+                      {
+                        title: 'Alerts Sent',
+                        width: 130,
+                        align: 'center' as const,
+                        render: (_: any, r: any) => (
+                          <Space size={4}>
+                            <Tag color={r.pushSent ? 'success' : 'default'} style={{ margin: 0 }}>Push</Tag>
+                            <Tag color={r.emailSent ? 'success' : 'default'} style={{ margin: 0 }}>Email</Tag>
+                          </Space>
+                        ),
+                      },
+                      { title: 'By', dataIndex: 'createdBy', width: 130 },
+                    ]}
+                  />
+                </Space>
+              ),
+            },
           ]}
         />
       </Card>
+
+      {/* Mark Style Completed Modal */}
+      <Modal
+        centered
+        title="Mark Style Completed"
+        open={completeModalOpen}
+        onCancel={() => setCompleteModalOpen(false)}
+        onOk={() => completeForm.submit()}
+        okText="Save & Notify"
+        confirmLoading={markCompleteMutation.isPending}
+      >
+        <Form form={completeForm} layout="vertical" onFinish={(vals) => markCompleteMutation.mutate(vals)}>
+          <Form.Item label="Order / Style" name="orderId" rules={[{ required: true, message: 'Select an order' }]}>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              options={orders.map((o: any) => ({
+                value: o._id,
+                label: `${o.internalOrderNo} — ${o.styleNo} (${o.buyerName}, ${Number(o.totalQuantity || 0).toLocaleString()} pcs)`,
+              }))}
+            />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item label="Sewing Line" name="lineName">
+                <Select
+                  allowClear
+                  options={sewingLines.map((l: any) => ({ value: l.name, label: l.name }))}
+                  placeholder="Optional line name"
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="Completed Qty (optional)" name="completedQty">
+                <InputNumber min={0} style={{ width: '100%' }} placeholder="Leave blank for 100%" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item label="Responsible Email(s) (comma-separated, optional)" name="responsibleEmail">
+            <Input placeholder="supervisor@company.com, ppc@company.com" />
+          </Form.Item>
+          <Form.Item label="Notes" name="notes">
+            <Input.TextArea rows={2} placeholder="QA handover / dispatch note..." />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Log Style Changeover Modal (Style A -> Style B) */}
+      <Modal
+        centered
+        title="Log Style Changeover (Auto-Updates Plan & Alerts)"
+        open={changeoverModalOpen}
+        onCancel={() => setChangeoverModalOpen(false)}
+        onOk={() => changeoverForm.submit()}
+        okText="Log Changeover & Alert"
+        confirmLoading={logChangeoverMutation.isPending}
+        width={560}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="Style B auto-starts today with Day 1 learning-curve ramp-up (70% → 85% → 100%). If Style A isn't 100% finished, it stays flagged as Partial with remaining pcs."
+        />
+        <Form form={changeoverForm} layout="vertical" onFinish={(vals) => logChangeoverMutation.mutate(vals)}>
+          <Form.Item label="Sewing Line" name="lineName" rules={[{ required: true, message: 'Select line' }]}>
+            <Select
+              options={sewingLines.map((l: any) => ({ value: l.name, label: l.name }))}
+              placeholder="Select sewing line"
+            />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item label="Outgoing Style (A)" name="fromOrderId" rules={[{ required: true, message: 'Select outgoing order' }]}>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  options={orders.map((o: any) => ({
+                    value: o._id,
+                    label: `${o.internalOrderNo} — ${o.styleNo}`,
+                  }))}
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="Incoming Style (B)" name="toOrderId" rules={[{ required: true, message: 'Select incoming order' }]}>
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  options={orders.map((o: any) => ({
+                    value: o._id,
+                    label: `${o.internalOrderNo} — ${o.styleNo}`,
+                  }))}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={12}>
+            <Col span={12}>
+              <Form.Item label="Style A Completed Qty" name="completedQty">
+                <InputNumber min={0} style={{ width: '100%' }} placeholder="Leave blank if 100%" />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item label="Changeover Time (min)" name="changeoverMinutes" initialValue={30}>
+                <InputNumber min={0} max={1440} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item label="Responsible Email(s) (optional)" name="responsibleEmail">
+            <Input placeholder="ie@company.com, mechanic@company.com, cutting@company.com" />
+          </Form.Item>
+          <Form.Item label="Reason / Notes" name="reason">
+            <Input placeholder="e.g. Planned batch switch / Fabric shortage hold on Style A" />
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <Modal
         title="Log Daily Production Output"

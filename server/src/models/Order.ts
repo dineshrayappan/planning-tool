@@ -41,6 +41,22 @@ export interface IOrder extends Document {
   status: 'Draft Review' | 'Approved' | 'In Planning' | 'In Production' | 'Completed';
   approvedBy?: string;
   approvedAt?: Date;
+  styleConfirmation?: {
+    confirmed: boolean;
+    confirmedAt?: Date;
+    confirmedBy?: string;
+    requiredLeadDays: number;
+    prepApplicable: boolean;
+    prepLeadDays: number;
+    autoMachineApplicable: boolean;
+    autoMachineLeadDays: number;
+    totalRequiredDays: number;
+    availableWorkDays: number;
+    canMeetLeadTime: boolean;
+    shortfallDays: number;
+    escalationLevel: 'None' | 'PPC Manager' | 'MD / CEO / ED';
+    notes?: string;
+  };
   active: boolean;
 }
 
@@ -96,6 +112,7 @@ const OrderSchema = new Schema<IOrder>(
     },
     approvedBy: { type: String },
     approvedAt: { type: Date },
+    styleConfirmation: { type: Schema.Types.Mixed },
     active: { type: Boolean, default: true },
   },
   { timestamps: true }

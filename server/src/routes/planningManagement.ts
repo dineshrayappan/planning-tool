@@ -7,6 +7,7 @@ import { OperationBreakdown } from '../models/OperationBreakdown';
 import { ThreadConsumption } from '../models/ThreadConsumption';
 import { OrderPlanningProfile } from '../models/OrderPlanningProfile';
 import { PlanVersion } from '../models/PlanVersion';
+import { FactoryCalendar } from '../models/FactoryCalendar';
 import { requireAuth, requireRole, tenantScope, getTenantId } from '../middleware/auth';
 import { logAudit } from '../utils/audit';
 
@@ -611,7 +612,7 @@ router.get('/orders/:orderId', requireAuth, async (req, res) => {
 router.post(
   '/orders/:orderId/save',
   requireAuth,
-  requireRole('Admin', 'PPC Manager', 'Planner'),
+  requireRole('Admin', 'IE'),
   async (req, res) => {
     try {
       const order = await Order.findById(req.params.orderId);
@@ -629,6 +630,9 @@ router.post(
         smvRows = [],
         operations = [],
         threadRows = [],
+        projectionDate = '',
+        expectedCapacityMin,
+        expectedCapacityMax,
       } = req.body;
 
       const finalCategory = String(productCategory || order.productCategory || '').trim();
@@ -704,6 +708,9 @@ router.post(
             operations: cleanOps,
             threadRows: cleanThreads,
             totalThreadPerGarment,
+            projectionDate: String(projectionDate || '').trim(),
+            expectedCapacityMin: Number(expectedCapacityMin) || 0,
+            expectedCapacityMax: Number(expectedCapacityMax) || 0,
             status: 'Saved',
             savedBy: req.user!.name,
             savedAt: new Date(),
@@ -799,15 +806,131 @@ router.post(
         );
       }
 
+      // Per-order auto-recalculation: when IE updates OB/SMV (> 0), automatically update THIS order's Sewing Plan & Planner Studio
+      let sewingPlanAutoUpdated = false;
+      let autoReplanSummary = '';
+      if (totalSmv > 0 && saved?.sewingPlan?.plannedStartDate) {
+        const sp: any = saved.sewingPlan;
+        const ops = Math.max(1, Number(sp.assignedOperators) || 25);
+        const shiftMin = Math.max(60, Number(sp.shiftMinutes) || 480);
+        const effPct = Math.max(10, Math.min(100, Number(sp.efficiencyPct) || 55));
+        const newDailyCap = Math.max(1, Math.round((ops * shiftMin * (effPct / 100)) / totalSmv));
+        const qty = Math.max(1, Number(order.totalQuantity) || 0);
+        const newDays = Math.max(1, Math.ceil(qty / newDailyCap));
+
+        // Build consecutive working-day schedule (skipping Sundays & factory holidays)
+        const calDoc =
+          (order.factoryId ? await FactoryCalendar.findOne({ factoryId: order.factoryId }).lean() : null) ||
+          (await FactoryCalendar.findOne({}).lean());
+        const holidaySet = new Set<string>(
+          ((calDoc as any)?.holidays || [])
+            .map((h: any) => (typeof h === 'string' ? h : h?.date))
+            .filter(Boolean)
+            .map((d: any) => String(d).slice(0, 10))
+        );
+
+        const newSched: Array<{ date: string; targetQty: number; actualQty: number; balance: number }> = [];
+        let rem = qty;
+        const cur = new Date(`${sp.plannedStartDate}T00:00:00Z`);
+        let guard = 0;
+        while (rem > 0 && guard < 365) {
+          const iso = cur.toISOString().slice(0, 10);
+          if (cur.getUTCDay() !== 0 && !holidaySet.has(iso)) {
+            const take = Math.min(rem, newDailyCap);
+            newSched.push({ date: iso, targetQty: take, actualQty: 0, balance: take });
+            rem -= take;
+          }
+          cur.setUTCDate(cur.getUTCDate() + 1);
+          guard++;
+        }
+
+        const newEndDate = newSched[newSched.length - 1]?.date || sp.plannedStartDate;
+        saved.sewingPlan = {
+          ...sp,
+          dailyCapacity: newDailyCap,
+          workingDays: newSched.length,
+          estimatedDays: newSched.length,
+          plannedEndDate: newEndDate,
+          schedule: newSched,
+          savedAt: new Date(),
+          savedBy: `${req.user!.name} (IE Auto-Sync)`,
+        };
+        saved.markModified('sewingPlan');
+        await saved.save();
+
+        // Sync Planner Studio (PlanVersion) for this order
+        const latestPv = await PlanVersion.findOne({ planId: `PLAN-${order.internalOrderNo}` }).sort({ versionNumber: -1 });
+        if (latestPv) {
+          const shipDate = order.shipmentDate || newEndDate;
+          const workDiff = (() => {
+            const f = new Date(`${newEndDate}T00:00:00Z`);
+            const t = new Date(`${shipDate}T00:00:00Z`);
+            if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime()) || f.getTime() === t.getTime()) return 0;
+            const step = t > f ? 1 : -1;
+            let c = 0;
+            const d = new Date(f.getTime());
+            let g = 0;
+            while (d.toISOString().slice(0, 10) !== t.toISOString().slice(0, 10) && g < 400) {
+              d.setUTCDate(d.getUTCDate() + step);
+              if (d.getUTCDay() !== 0 && !holidaySet.has(d.toISOString().slice(0, 10))) c += step;
+              g++;
+            }
+            return c;
+          })();
+          const delStatus: 'On time' | 'At risk' | 'Not feasible' =
+            workDiff < 0 ? 'Not feasible' : workDiff <= 2 ? 'At risk' : 'On time';
+          latestPv.snapshot = { ...latestPv.snapshot, garmentSmv: totalSmv };
+          latestPv.sewingPlan = {
+            ...latestPv.sewingPlan,
+            dailyCapacityPcs: newDailyCap,
+            requiredDays: newSched.length,
+            endDate: newEndDate,
+            dailyTargets: newSched.map((r, idx) => ({
+              date: r.date,
+              dayIndex: idx + 1,
+              efficiency: effPct / 100,
+              targetQty: r.targetQty,
+            })),
+          };
+          latestPv.deliveryForecast = {
+            ...latestPv.deliveryForecast,
+            forecastCompletionDate: newEndDate,
+            bufferWorkingDays: workDiff,
+            deliveryStatus: delStatus,
+            dailyProductionRequired: newDailyCap,
+          };
+          if (Array.isArray(latestPv.processBlocks)) {
+            latestPv.processBlocks = latestPv.processBlocks.map((b: any) =>
+              b.processCode === 'SEW'
+                ? { ...b, endDate: newEndDate, durationWorkingDays: newSched.length, dailyTarget: newDailyCap }
+                : b
+            );
+          }
+          latestPv.reasonForChange = `IE updated OB/SMV to ${totalSmv} min (auto-synced sewing plan)`;
+          latestPv.markModified('snapshot');
+          latestPv.markModified('sewingPlan');
+          latestPv.markModified('deliveryForecast');
+          latestPv.markModified('processBlocks');
+          await latestPv.save();
+        }
+
+        sewingPlanAutoUpdated = true;
+        autoReplanSummary = `Daily Target: ${newDailyCap} pcs · ${newDays} day(s) · End: ${newEndDate}`;
+      }
+
       await logAudit({
         req,
         action: 'SAVE_PLANNING_SHEET',
         entityType: 'OrderPlanningProfile',
         entityId: String(saved._id),
-        summary: `Saved Planning Sheet for ${order.internalOrderNo} (${finalCategory}/${finalComplexity}, SMV ${totalSmv} min) — synced to OB&TC Master`,
+        summary: `Saved OB & Thread Sheet for ${order.internalOrderNo} (${finalCategory}/${finalComplexity}, SMV ${totalSmv} min)${sewingPlanAutoUpdated ? ` — Auto-updated Sewing Plan (${autoReplanSummary})` : ''}`,
       });
 
-      res.json(saved);
+      res.json({
+        ...(typeof saved.toObject === 'function' ? saved.toObject() : saved),
+        sewingPlanAutoUpdated,
+        autoReplanSummary,
+      });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -2538,7 +2661,7 @@ router.get('/line-plan/template', requireAuth, async (req, res) => {
 router.post(
   '/line-plan/parse',
   requireAuth,
-  requireRole('Admin', 'PPC Manager', 'Planner'),
+  requireRole('Admin', 'IE'),
   upload.single('file'),
   async (req, res) => {
     try {
@@ -3347,7 +3470,7 @@ router.post('/line-plan/export-live', requireAuth, async (req, res) => {
 router.post(
   '/line-plan/import-live',
   requireAuth,
-  requireRole('Admin', 'PPC Manager', 'Planner'),
+  requireRole('Admin', 'IE'),
   upload.single('file'),
   async (req, res) => {
     try {

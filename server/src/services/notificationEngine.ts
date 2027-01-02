@@ -4,6 +4,7 @@ import { SewingLine } from '../models/SewingLine';
 import { AuditLog } from '../models/AuditLog';
 import { NotificationRule, INotificationRule } from '../models/NotificationRule';
 import { NotificationAck } from '../models/NotificationAck';
+import { StyleChangeoverLog } from '../models/StyleChangeoverLog';
 import { computeIotInsights } from './iotAnalytics';
 
 export const DEFAULT_NOTIFICATION_RULES: Array<Omit<Partial<INotificationRule>, '_id'>> = [
@@ -152,6 +153,42 @@ export const DEFAULT_NOTIFICATION_RULES: Array<Omit<Partial<INotificationRule>, 
     recipients: ['MD / CEO / ED', 'PPC Manager'],
     description: 'Scheduled 1-page executive digest summarizing OTD %, delayed orders, lines, and T&A risks.',
   },
+  {
+    ruleKey: 'STYLE_COMPLETED',
+    title: 'Style Completed on Sewing Line',
+    category: 'Production',
+    severity: 'info',
+    channel: 'push',
+    enabled: true,
+    thresholdValue: 100,
+    thresholdUnit: '% completed',
+    recipients: ['Sewing Supervisor', 'PPC Manager', 'Quality / Dispatch', 'MD / CEO / ED'],
+    description: 'Style reached 100% order qty or was manually marked completed on a line.',
+  },
+  {
+    ruleKey: 'STYLE_CHANGEOVER',
+    title: 'Style Changeover Detected on Line',
+    category: 'Production',
+    severity: 'warning',
+    channel: 'push',
+    enabled: true,
+    thresholdValue: 1,
+    thresholdUnit: 'events',
+    recipients: ['Sewing Supervisor', 'PPC Manager', 'IE / Technical', 'Cutting Dept', 'Maintenance'],
+    description: 'Line switched from outgoing style to incoming style; schedule auto-updated with Day 1 ramp-up.',
+  },
+  {
+    ruleKey: 'LEAD_TIME_RISK',
+    title: 'Confirmed Style Lead-Time Cannot Be Met',
+    category: 'Executive',
+    severity: 'critical',
+    channel: 'push',
+    enabled: true,
+    thresholdValue: 1,
+    thresholdUnit: 'days short',
+    recipients: ['MD / CEO / ED', 'PPC Manager', 'Merchandising / T&A'],
+    description: 'Confirmed style lead time (incl. Preparation & Auto Machine Setup) exceeds available working days before shipment.',
+  },
 ];
 
 export async function ensureNotificationRules(tenantId = 'default'): Promise<any[]> {
@@ -239,7 +276,7 @@ export async function buildNotificationsAndDigest(tenantId = 'default', userId?:
     orderFilter.$or = [{ tenantId: 'default' }, { tenantId: { $exists: false } }, { tenantId: null }];
   }
 
-  const [orders, profiles, lines, recentLogs, acks, iot] = await Promise.all([
+  const [orders, profiles, lines, recentLogs, acks, iot, changeoverLogs] = await Promise.all([
     Order.find(orderFilter).sort({ shipmentDate: 1 }).lean(),
     OrderPlanningProfile.find({}).lean(),
     SewingLine.find({ active: { $ne: false } }).lean(),
@@ -257,6 +294,7 @@ export async function buildNotificationsAndDigest(tenantId = 'default', userId?:
       projectedFloorTotal: 0,
       lineInsights: [],
     })),
+    StyleChangeoverLog.find({ tenantId }).sort({ createdAt: -1 }).limit(15).lean().catch(() => []),
   ]);
 
   const ackSet = new Set(acks.map((a: any) => String(a.alertKey)));
@@ -316,6 +354,23 @@ export async function buildNotificationsAndDigest(tenantId = 'default', userId?:
       activeLineIds.add(String(sp.sewingLineName));
     } else {
       waitingOrders += 1;
+    }
+
+    // 0. Style Confirmation Lead-Time Risk
+    const sc: any = (o as any).styleConfirmation;
+    if (sc?.confirmed && sc.canMeetLeadTime === false) {
+      pushAlert(
+        'LEAD_TIME_RISK',
+        `LEAD_TIME_RISK:${o.internalOrderNo}:${sc.totalRequiredDays}`,
+        `${o.internalOrderNo} (${o.styleNo}, ${o.buyerName}) needs ${sc.totalRequiredDays}d (Prep: ${sc.prepApplicable ? `${sc.prepLeadDays}d` : 'N/A'}, Auto-MC: ${sc.autoMachineApplicable ? `${sc.autoMachineLeadDays}d` : 'N/A'}) vs ${sc.availableWorkDays}d available — ${sc.shortfallDays}d short! Escalated to ${sc.escalationLevel}.`,
+        {
+          orderNo: o.internalOrderNo,
+          styleNo: o.styleNo,
+          buyerName: o.buyerName,
+          modulePath: '/orders',
+          moduleLabel: 'Orders',
+        }
+      );
     }
 
     // 1. Missing OB / SMV
@@ -550,6 +605,39 @@ export async function buildNotificationsAndDigest(tenantId = 'default', userId?:
           }
         );
       }
+    }
+  }
+
+  // 10. Style Completions & Changeovers
+  for (const ch of changeoverLogs as any[]) {
+    if (ch.eventType === 'changeover') {
+      pushAlert(
+        'STYLE_CHANGEOVER',
+        `STYLE_CHANGEOVER:${String(ch._id)}`,
+        `${ch.lineName}: ${ch.fromStyleNo || '?'} (${ch.fromOutcome || 'Completed'}${ch.remainingQty > 0 ? ` · ${ch.remainingQty} left` : ''}) → ${ch.toStyleNo || '?'} [${ch.source === 'iot' ? 'IoT Auto' : 'Manual'}]`,
+        {
+          orderNo: ch.toOrderNo || ch.fromOrderNo,
+          styleNo: ch.toStyleNo || ch.fromStyleNo,
+          buyerName: ch.toBuyerName || ch.fromBuyerName,
+          modulePath: '/actuals',
+          moduleLabel: 'Actuals',
+          createdAt: ch.createdAt ? new Date(ch.createdAt).toISOString() : new Date().toISOString(),
+        }
+      );
+    } else {
+      pushAlert(
+        'STYLE_COMPLETED',
+        `STYLE_COMPLETED:${String(ch._id)}`,
+        `${ch.lineName}: ${ch.fromOrderNo || ''} (${ch.fromStyleNo || ''}) ${ch.fromOutcome === 'Partial' ? `Partial (${ch.remainingQty} left)` : 'Completed 100%'}`,
+        {
+          orderNo: ch.fromOrderNo,
+          styleNo: ch.fromStyleNo,
+          buyerName: ch.fromBuyerName,
+          modulePath: '/actuals',
+          moduleLabel: 'Actuals',
+          createdAt: ch.createdAt ? new Date(ch.createdAt).toISOString() : new Date().toISOString(),
+        }
+      );
     }
   }
 

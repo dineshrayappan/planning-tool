@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
-export type UserRole = 'Admin' | 'PPC Manager' | 'Planner' | 'Supervisor';
+export type UserRole = 'Admin' | 'PPC Manager' | 'Planner' | 'Supervisor' | 'IE';
 
 export interface IUser extends Document {
   name: string;
@@ -19,7 +19,7 @@ const UserSchema = new Schema<IUser>(
     passwordHash: { type: String, required: true },
     role: {
       type: String,
-      enum: ['Admin', 'PPC Manager', 'Planner', 'Supervisor'],
+      enum: ['Admin', 'PPC Manager', 'Planner', 'Supervisor', 'IE'],
       default: 'Planner',
       required: true,
     },

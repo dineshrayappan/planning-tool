@@ -5,7 +5,7 @@ export interface UserInfo {
   id: string;
   name: string;
   email: string;
-  role: 'Admin' | 'PPC Manager' | 'Planner' | 'Supervisor';
+  role: 'Admin' | 'PPC Manager' | 'Planner' | 'Supervisor' | 'IE';
   factoryId?: string;
 }
 

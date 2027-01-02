@@ -18,6 +18,9 @@ import planningManagementRoutes from './routes/planningManagement';
 import iotRoutes from './routes/iot';
 import exportRoutes from './routes/exports';
 import notificationRoutes from './routes/notifications';
+import extensionRoutes from './routes/extensions';
+import changeoverRoutes from './routes/changeovers';
+import overtimeRoutes from './routes/overtime';
 
 const app = express();
 
@@ -38,16 +41,31 @@ let connectPromise: Promise<void> | null = null;
 
 async function ensureDefaultUsers(): Promise<void> {
   const count = await User.countDocuments();
-  if (count > 0) return;
-
-  const passwordHash = await bcrypt.hash('password123', 10);
-  await User.insertMany([
-    { name: 'Ramesh Nair', email: 'admin@plantool.local', passwordHash, role: 'Admin', active: true },
-    { name: 'Priya Menon', email: 'manager@plantool.local', passwordHash, role: 'PPC Manager', active: true },
-    { name: 'Karthik Subramanian', email: 'planner@plantool.local', passwordHash, role: 'Planner', active: true },
-    { name: 'Deepa Krishnan', email: 'supervisor@plantool.local', passwordHash, role: 'Supervisor', active: true },
-  ]);
-  console.log('Seeded 4 default user accounts into empty users collection.');
+  if (count === 0) {
+    const passwordHash = await bcrypt.hash('password123', 10);
+    await User.insertMany([
+      { name: 'Ramesh Nair', email: 'admin@plantool.local', passwordHash, role: 'Admin', active: true },
+      { name: 'Priya Menon', email: 'manager@plantool.local', passwordHash, role: 'PPC Manager', active: true },
+      { name: 'Karthik Subramanian', email: 'planner@plantool.local', passwordHash, role: 'Planner', active: true },
+      { name: 'Deepa Krishnan', email: 'supervisor@plantool.local', passwordHash, role: 'Supervisor', active: true },
+      { name: 'Arun Kumar (IE)', email: 'ie@plantool.local', passwordHash, role: 'IE', active: true },
+    ]);
+    console.log('Seeded 5 default user accounts (incl. IE) into empty users collection.');
+    return;
+  }
+  // Ensure IE department account exists on existing databases without touching existing users
+  const hasIe = await User.exists({ email: 'ie@plantool.local' });
+  if (!hasIe) {
+    const passwordHash = await bcrypt.hash('password123', 10);
+    await User.create({
+      name: 'Arun Kumar (IE)',
+      email: 'ie@plantool.local',
+      passwordHash,
+      role: 'IE',
+      active: true,
+    });
+    console.log('Added default IE account (ie@plantool.local).');
+  }
 }
 
 export async function ensureDB(): Promise<void> {
@@ -99,6 +117,9 @@ app.use('/api/planning-management', planningManagementRoutes);
 app.use('/api/iot', iotRoutes);
 app.use('/api/exports', exportRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/extensions', extensionRoutes);
+app.use('/api/changeovers', changeoverRoutes);
+app.use('/api/overtime', overtimeRoutes);
 
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error('Server error:', err);

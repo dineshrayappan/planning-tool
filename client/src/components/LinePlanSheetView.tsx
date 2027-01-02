@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Input, Button, Space, Segmented, Switch, Spin, Empty, Tooltip, Upload, message } from 'antd';
+import { Input, Button, Space, Segmented, Switch, Spin, Empty, Tooltip, Upload, Tag, message } from 'antd';
 import {
   DownloadOutlined,
   UploadOutlined,
@@ -63,7 +63,8 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
   sheetTabName = 'UNIT - 1 (LINE PLAN)',
   syncNote = 'Auto-synced with Sewing Plans',
 }) => {
-  const { selectedFactoryId } = useAuth();
+  const { selectedFactoryId, user } = useAuth();
+  const canEditIe = user?.role === 'IE' || user?.role === 'Admin';
   const [colorMode, setColorMode] = useState<'style' | 'status'>('style');
   const [activeLinesOnly, setActiveLinesOnly] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
@@ -516,16 +517,22 @@ export const LinePlanSheetView: React.FC<LinePlanSheetViewProps> = ({
           <Button size="small" icon={<PrinterOutlined />} onClick={() => window.print()}>
             Print
           </Button>
-          <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
-            <Button
-              size="small"
-              icon={<UploadOutlined />}
-              loading={importing}
-              style={{ borderColor: '#2F6F4E', color: '#1E563A', fontWeight: 600 }}
-            >
-              Upload Excel
-            </Button>
-          </Upload>
+          {canEditIe ? (
+            <Upload accept=".xlsx,.xls" showUploadList={false} beforeUpload={handleUploadExcel}>
+              <Button
+                size="small"
+                icon={<UploadOutlined />}
+                loading={importing}
+                style={{ borderColor: '#2F6F4E', color: '#1E563A', fontWeight: 600 }}
+              >
+                Upload Excel
+              </Button>
+            </Upload>
+          ) : (
+            <Tag color="warning" style={{ margin: 0 }}>
+              View Only (IE)
+            </Tag>
+          )}
           <Button
             size="small"
             type="primary"

@@ -52,6 +52,11 @@ export interface IOrderPlanningProfile extends Document {
   }>;
   totalThreadPerGarment: number;
 
+  // Projected Target (when creating OB & Thread Consumption)
+  projectionDate?: string;
+  expectedCapacityMin?: number;
+  expectedCapacityMax?: number;
+
   // 4. Cutting Plan
   cuttingPlan?: {
     cuttingStartDate?: string;
@@ -162,6 +167,9 @@ const OrderPlanningProfileSchema = new Schema<IOrderPlanningProfile>(
 
     threadRows: { type: Schema.Types.Mixed, default: [] },
     totalThreadPerGarment: { type: Number, default: 0 },
+    projectionDate: { type: String, default: '' },
+    expectedCapacityMin: { type: Number, default: 0 },
+    expectedCapacityMax: { type: Number, default: 0 },
 
     cuttingPlan: { type: Schema.Types.Mixed, default: null },
     sewingPlan: { type: Schema.Types.Mixed, default: null },
